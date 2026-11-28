@@ -162,15 +162,16 @@ function ProjectRow({ project, first, onRename, onDelete }: ProjectRowProps) {
         </time>
       </div>
       <div className="col-start-2 row-span-2 row-start-1 flex justify-end gap-1 md:col-start-auto md:row-span-1 md:row-start-auto">
-        <a
-          href={exportUrl(project.id)}
-          download
+        {/* Botón y no enlace: el zip llega cifrado y se descifra antes de guardarlo. */}
+        <button
+          type="button"
+          onClick={() => download(exportUrl(project.id))}
           aria-label={`Descargar ${project.name} como zip`}
           title="Descargar como zip"
           className="inline-flex size-10 flex-none items-center justify-center rounded-md text-muted hover:bg-surface-2 hover:text-text"
         >
           <Icon name="download" />
-        </a>
+        </button>
         {owner ? (
           <Menu
             items={[

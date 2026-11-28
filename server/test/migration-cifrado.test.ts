@@ -1,0 +1,71 @@
+// Actualizar una copia de datos develop, no una base vacía: Google, privacidad y bitácora sobreviven.
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, mkdir, readFile, writeFile, copyFile, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { migrate } from 'drizzle-orm/node-postgres/migrator';
+import pg from 'pg';
+import { expect, it } from 'vitest';
+import * as Y from 'yjs';
+import { closeDb, createDb, migrateDb, MIGRATIONS_DIR } from '../src/db';
+import { openAuditEvent, openDocState, rotateRows } from '../src/at-rest';
+import { assertProjectAccess } from '../src/features/projects/service';
+import { initialDocState } from '../src/features/collab/documents';
+import { mutationAudit, sessions } from '../src/schema';
+import { PRIVACY_NOTICE, randomBytes } from '@latexweb/shared';
+import { TEST_KEYS } from './helpers';
+
+it('migra datos anteriores a cifrado, conserva identidad/privacidad/bitácora y rota sus snapshots', async () => {
+  const url = new URL(process.env.TEST_DATABASE_URL!);
+  const admin = new pg.Client({ connectionString: url.toString() });
+  await admin.connect();
+  const name = `latexweb_upgrade_${randomUUID().replaceAll('-', '')}`;
+  const dir = await mkdtemp(join(tmpdir(), 'pliego-migration-'));
+  await admin.query(`CREATE DATABASE "${name}"`);
+  url.pathname = `/${name}`;
+  const db = createDb(url.toString(), TEST_KEYS);
+  try {
+    const journal = JSON.parse(await readFile(join(MIGRATIONS_DIR, 'meta/_journal.json'), 'utf8')) as { entries: { idx: number; tag: string }[] };
+    journal.entries = journal.entries.filter((entry) => entry.idx < 7);
+    await mkdir(join(dir, 'meta'));
+    await writeFile(join(dir, 'meta/_journal.json'), JSON.stringify(journal));
+    for (const entry of journal.entries) await copyFile(join(MIGRATIONS_DIR, entry.tag + '.sql'), join(dir, entry.tag + '.sql'));
+    await migrate(db, { migrationsFolder: dir });
+    const actor = randomUUID(); const projectId = randomUUID(); const fileId = randomUUID(); const eventId = randomUUID();
+    const legacy = { project: { name: 'Nombre privado legado' }, file: { path: 'ruta-privada.tex' } };
+    await db.$client.query("INSERT INTO users(id,email,google_subject,google_email) VALUES ($1,'upgrade@example.com','google-upgrade','upgrade@example.com')", [actor]);
+    await db.$client.query('INSERT INTO privacy_acceptances(user_id,version) VALUES ($1,$2)', [actor, PRIVACY_NOTICE.version]);
+    await db.$client.query("INSERT INTO sessions(id,user_id,expires_at) VALUES ('sesion-legada',$1,now()+interval '1 day')", [actor]);
+    await db.$client.query("INSERT INTO projects(id,name,main_file) VALUES ($1,'Nombre privado legado','ruta-privada.tex')", [projectId]);
+    await db.$client.query("INSERT INTO project_members(project_id,user_id,role) VALUES ($1,$2,'owner')", [projectId, actor]);
+    await db.$client.query("INSERT INTO files(id,project_id,path,path_key,kind,size) VALUES ($1,$2,'ruta-privada.tex','ruta-privada.tex','text',24)", [fileId, projectId]);
+    await db.$client.query('INSERT INTO documents(project_id,state) VALUES ($1,$2)', [projectId, Buffer.from(initialDocState(new Map([[fileId, 'CONTENIDO_LEGADO_PRIVADO']])))]);
+    await db.$client.query("INSERT INTO mutation_audit(id,actor_id,project_id,action,source,outcome,before_snapshot,after_snapshot) VALUES ($1,$2,$3,'PATCH /api/projects/:id','http','applied',$4::jsonb,$4::jsonb)", [eventId, actor, projectId, JSON.stringify(legacy)]);
+    await migrateDb(db);
+    expect(await db.$count(sessions)).toBe(0);
+    expect((await db.$client.query('SELECT google_subject FROM users WHERE id=$1', [actor])).rows[0].google_subject).toBe('google-upgrade');
+    expect((await db.$client.query('SELECT version FROM privacy_acceptances WHERE user_id=$1', [actor])).rows[0].version).toBe(PRIVACY_NOTICE.version);
+    expect(await rotateRows(db, { onlyLegacy: true })).toMatchObject({ projects: 1, files: 1, documents: 1, mutation_audit: 1 });
+    let [event] = await db.select().from(mutationAudit);
+    expect(Buffer.from(event!.before!).toString()).not.toContain('Nombre privado legado');
+    expect(openAuditEvent(db.atRest, event!).before).toEqual(legacy);
+    expect((await assertProjectAccess(db, actor, projectId, 'read')).project.name).toBe('Nombre privado legado');
+    const [document] = (await db.$client.query('SELECT state,key_version FROM documents WHERE project_id=$1', [projectId])).rows;
+    const y = new Y.Doc();
+    Y.applyUpdate(y, openDocState(db.atRest, projectId, document.key_version, document.state));
+    expect(y.getMap<Y.Text>('files').get(fileId)?.toString()).toBe('CONTENIDO_LEGADO_PRIVADO');
+    y.destroy();
+    db.atRest = { ...TEST_KEYS, ring: { current: 2, keys: new Map([...TEST_KEYS.ring.keys, [2, randomBytes(32)]]) } };
+    await rotateRows(db);
+    db.atRest = { ...db.atRest, ring: { current: 2, keys: new Map([[2, db.atRest.ring.keys.get(2)!]]) } };
+    [event] = await db.select().from(mutationAudit);
+    expect(event!.keyVersion).toBe(2);
+    expect(openAuditEvent(db.atRest, event!).after).toEqual(legacy);
+    expect((await assertProjectAccess(db, actor, projectId, 'read')).project.mainFile).toBe('ruta-privada.tex');
+  } finally {
+    await closeDb(db);
+    await admin.query(`DROP DATABASE "${name}" WITH (FORCE)`);
+    await admin.end();
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 30_000);

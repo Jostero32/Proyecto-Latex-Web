@@ -2,7 +2,7 @@
 // bucket de test de MinIO. Los tests del server usan la base con TEST_DATABASE_URL.
 import pg from 'pg';
 import { closeDb, createDb, migrateDb } from '../src/db';
-import { testStorage } from './helpers';
+import { TEST_KEYS, testStorage } from './helpers';
 
 const ADMIN_URL = process.env.TEST_ADMIN_DATABASE_URL ?? 'postgresql://latexweb:latexweb@127.0.0.1:55432/latexweb';
 const TEST_DB = 'latexweb_test';
@@ -23,7 +23,7 @@ export default async function setup(): Promise<void> {
   }
   const url = new URL(ADMIN_URL);
   url.pathname = `/${TEST_DB}`;
-  const db = createDb(url.toString());
+  const db = createDb(url.toString(), TEST_KEYS);
   try {
     await migrateDb(db);
   } finally {

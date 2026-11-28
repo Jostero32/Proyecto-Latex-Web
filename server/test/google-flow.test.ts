@@ -1,3 +1,4 @@
+import { bytesToBase64Url } from '@latexweb/shared';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../src/app';
@@ -5,7 +6,7 @@ import { googleHash, type GoogleProvider, type GoogleStateStore, type GoogleTran
 import type { AuthService } from '../src/features/auth/service';
 
 const user = { id: '123', email: 'ana@example.com', name: 'Ana', createdAt: new Date(0).toISOString(), privacy: null };
-const session = { user, token: 'new-session', expiresAt: new Date(Date.now() + 86_400_000) };
+const session = { user, txKey: new Uint8Array(32).fill(7), token: 'new-session', expiresAt: new Date(Date.now() + 86_400_000) };
 const identity = { subject: 'google-123', email: user.email, name: 'Ana' };
 const apps: FastifyInstance[] = [];
 afterEach(async () => { await Promise.all(apps.splice(0).map((app) => app.close())); });
@@ -31,10 +32,11 @@ async function harness() {
   const logout = vi.fn<AuthService['logout']>().mockResolvedValue(undefined);
   const auth: AuthService = {
     acceptPrivacy: vi.fn(), register: vi.fn(), login: vi.fn(), loginWithGoogle, logout,
+    getSession: async (token) => token === 'new-session' ? session : null,
     getUserBySessionToken: async (token) => token === 'old-session' ? user : null,
     sweepExpiredSessions: async () => 0,
   };
-  const app = await buildApp({ auth: { service: auth, cookieSecure: true,
+  const app = await buildApp({ auth: { service: auth, cookieSecure: true, replay: { claim: async () => true },
     google: { provider, states, cookieSecret: 'test-secret-with-at-least-32-bytes' } } });
   apps.push(app);
   const start = async (query = '', cookie?: string) => {
@@ -107,11 +109,33 @@ describe('flujo HTTP de Google', () => {
     expect(h.loginWithGoogle).toHaveBeenCalledWith(identity, user.id);
   });
 
+  it('entrega K_tx tras Google una sola vez, ligada a cookie y sesión, con Origin válido', async () => {
+    const h = await harness();
+    const flow = await h.start();
+    const callback = await h.callback(flow.state, flow.cookie);
+    const handoff = callback.cookies.find((c) => c.name === '__Host-pliego-channel')!;
+    expect(handoff).toMatchObject({ httpOnly: true, secure: true, sameSite: 'Lax' });
+    const cookie = `${handoff.name}=${handoff.value}; sid=new-session`;
+    const post = (cookie: string, origin?: string) => h.app.inject({ method: 'POST', url: '/api/auth/google/session',
+      headers: { cookie, ...(origin ? { origin } : {}) } });
+    expect(JSON.stringify(callback.headers)).not.toContain(bytesToBase64Url(session.txKey));
+    expect((await post(cookie)).statusCode).toBe(403);
+    expect((await post(cookie, 'https://evil.example')).statusCode).toBe(403);
+    expect((await post(cookie.replace('new-session', 'old-session'), 'http://localhost:55173')).statusCode).toBe(204);
+    const response = await post(cookie, 'http://localhost:55173');
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ user, txKey: bytesToBase64Url(session.txKey) });
+    expect(response.headers['cache-control']).toContain('no-store');
+    expect((await post(cookie, 'http://localhost:55173')).statusCode).toBe(204);
+    expect((await post('sid=new-session', 'http://localhost:55173')).statusCode).toBe(204);
+  });
+
   it('sin configuración, conserva el login local y no anuncia Google', async () => {
     const app = await buildApp({ auth: { service: {
       acceptPrivacy: vi.fn(), register: vi.fn(), login: vi.fn(), loginWithGoogle: vi.fn(), logout: vi.fn(),
-      getUserBySessionToken: async () => null, sweepExpiredSessions: async () => 0,
-    }, cookieSecure: false } });
+      getSession: async (token) => token === 'new-session' ? session : null,
+    getUserBySessionToken: async () => null, sweepExpiredSessions: async () => 0,
+    }, cookieSecure: false, replay: { claim: async () => true } } });
     apps.push(app);
     expect((await app.inject('/api/auth/providers')).json()).toEqual({ google: false, emailInvitations: false });
     expect((await app.inject('/api/auth/google')).headers.location).toContain('google_unavailable');

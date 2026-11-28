@@ -3,7 +3,7 @@
 // una compilación.
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { envPositiveInteger, envPositiveNumber, envSize, type Env } from '@latexweb/shared';
+import { envKeyRing, envPositiveInteger, envPositiveNumber, envSize, type Env, type KeyRing } from '@latexweb/shared';
 import type { StorageConfig } from './storage';
 
 export { ConfigError } from '@latexweb/shared';
@@ -34,6 +34,8 @@ export interface CompilerConfig {
   maxInputFiles: number;
   /** COMPILE_MIN_FREE_BYTES: con menos espacio libre en el disco de trabajo, los jobs fallan sin compilar. */
   minFreeBytes: number;
+  /** Claves de reposo (AT_REST_KEYS, AT_REST_KEY_VERSION): las mismas que el server. */
+  atRest: KeyRing;
 }
 
 const MB = 1024 * 1024;
@@ -63,5 +65,6 @@ export function loadConfig(env: Env = process.env): CompilerConfig {
     maxInputBytes: envPositiveInteger(env, 'PROJECT_MAX_BYTES', 200 * MB),
     maxInputFiles: envPositiveInteger(env, 'PROJECT_MAX_FILES', 500),
     minFreeBytes: envPositiveInteger(env, 'COMPILE_MIN_FREE_BYTES', 1024 * MB),
+    atRest: envKeyRing(env),
   };
 }

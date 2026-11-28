@@ -3,8 +3,10 @@ import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from
 import rateLimit, { normalizeIP } from '@fastify/rate-limit';
 import { PRIVACY_NOTICE, type AcceptPrivacyRequest } from '@latexweb/shared';
 import type { Redis } from 'ioredis';
-import { sendError } from '../../http';
-import { errors, wrap } from '../../openapi';
+import { bytesToBase64Url, type SessionResponse } from '@latexweb/shared';
+import { PLAIN_CHANNEL, type ReplayGuard } from '../../channel';
+import { ApiError, sendError } from '../../http';
+import { errors, ref, wrap } from '../../openapi';
 import { createRequireUser, SESSION_COOKIE } from './guard';
 import { AuthError, type AuthService, type SessionResult } from './service';
 import { googleHash, googleRandom, googleReturnPath, GOOGLE_FLOW_SECONDS, type GoogleAuthDeps } from './google';
@@ -16,6 +18,8 @@ export interface AuthDeps {
   redis?: Redis | undefined;
   google?: GoogleAuthDeps;
   emailInvitations?: boolean;
+  /** Anti-replay del canal cifrado (Redis). */
+  replay: ReplayGuard;
 }
 
 const RATE_LIMIT = { max: 10, timeWindow: 15 * 60 * 1000 };
@@ -29,6 +33,16 @@ const credentials = (withName: boolean) => ({
   },
 });
 const noSession = { security: [] as never[] };
+/** Login y registro: usuario, clave de sesión K_tx y hora del server (docs/specs/cifrado.md). */
+const sessionResponse = {
+  type: 'object',
+  properties: {
+    user: ref('User'),
+    txKey: { type: 'string', description: 'Clave de sesión K_tx (32 bytes, base64url) para el canal cifrado' },
+    serverTime: { type: 'string', format: 'date-time' },
+  },
+  required: ['user', 'txKey', 'serverTime'],
+};
 const AUTH_BODY_LIMIT = 4096;
 
 const ERROR_STATUS: Record<AuthError['code'], number> = {
@@ -78,6 +92,8 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
 
   app.setErrorHandler<FastifyError>((error, request, reply) => {
     if (error instanceof AuthError) return sendError(reply, ERROR_STATUS[error.code], error.code, error.message);
+    // Los rechazos del canal cifrado (sin sesión, sello inválido, repetida).
+    if (error instanceof ApiError) return sendError(reply.headers(error.headers), error.statusCode, error.code, error.message);
     const status = typeof error.statusCode === 'number' ? error.statusCode : 500;
     if (status === 429) return sendError(reply, 429, 'rate_limited', error.message);
     if (status >= 500) {
@@ -96,13 +112,19 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
       expires: session.expiresAt,
     });
 
+  const sessionBody = (session: SessionResult): SessionResponse => ({
+    user: session.user,
+    txKey: bytesToBase64Url(session.txKey),
+    serverTime: new Date().toISOString(),
+  });
+
   /** Al iniciar sesión se descarta la anterior (contra la fijación de sesión). */
   const dropCurrentSession = async (request: FastifyRequest) => {
     const current = request.cookies[SESSION_COOKIE];
     if (current) await service.logout(current);
   };
 
-  app.get('/auth/privacy', { schema: { tags: ['auth'], summary: 'Aviso de privacidad vigente', ...noSession } }, async () => PRIVACY_NOTICE);
+  app.get('/auth/privacy', { config: PLAIN_CHANNEL, schema: { tags: ['auth'], summary: 'Aviso de privacidad vigente', ...noSession } }, async () => PRIVACY_NOTICE);
   app.post<{ Body: AcceptPrivacyRequest }>('/auth/privacy/accept', {
     preHandler: requireUser,
     // Se valida explícitamente: no convertir cadenas "true" en un consentimiento booleano.
@@ -117,15 +139,18 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
   });
 
   app.get('/auth/providers', {
+    config: PLAIN_CHANNEL,
     schema: { tags: ['auth'], summary: 'Proveedores de inicio de sesión disponibles', ...noSession,
       response: { 200: { type: 'object', properties: { google: { type: 'boolean' }, emailInvitations: { type: 'boolean' } }, required: ['google', 'emailInvitations'] } } },
   }, async () => ({ google: Boolean(deps.google), emailInvitations: Boolean(deps.emailInvitations) }));
 
   const flowCookie = cookieSecure ? '__Host-pliego-google' : 'pliego-google';
   const flowCookieOptions = { path: '/', secure: cookieSecure, httpOnly: true, sameSite: 'lax' as const };
+  const handoffCookie = cookieSecure ? '__Host-pliego-channel' : 'pliego-channel';
   const failure = (code: string) => `/entrar?modo=entrar&oauth_error=${code}`;
 
   app.get<{ Querystring: { volver?: string; link?: string } }>('/auth/google', {
+    config: PLAIN_CHANNEL,
     preHandler: limitAuth,
     schema: { tags: ['auth'], summary: 'Iniciar OAuth con Google', ...noSession },
   }, async (request, reply) => {
@@ -152,6 +177,7 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
   });
 
   app.get<{ Querystring: { state?: string; code?: string; error?: string } }>('/auth/google/callback', {
+    config: PLAIN_CHANNEL,
     schema: { tags: ['auth'], summary: 'Retorno de Google OAuth', ...noSession },
   }, async (request, reply) => {
     reply.clearCookie(flowCookie, flowCookieOptions);
@@ -177,6 +203,9 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
       const identity = await google.provider.exchange(code, flow.verifier, flow.nonce);
       const session = await service.loginWithGoogle(identity, flow.linkUserId);
       await dropCurrentSession(request);
+      const handoff = googleRandom();
+      await google.states.put(`handoff:${handoff}`, { browserHash: googleHash(session.token), nonce: '', verifier: '', returnPath: '/' });
+      reply.setCookie(handoffCookie, handoff, { ...flowCookieOptions, signed: true, maxAge: GOOGLE_FLOW_SECONDS });
       return setSession(reply, session).redirect(flow.returnPath);
     } catch (error) {
       if (error instanceof AuthError && ['google_link_required', 'google_account_conflict'].includes(error.code)) {
@@ -188,27 +217,49 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
     }
   });
 
+  // Entrega única de K_tx tras OAuth: cookie HttpOnly firmada, ligada a la sesión; nunca en URL.
+  app.post('/auth/google/session', {
+    config: PLAIN_CHANNEL,
+    schema: { tags: ['auth'], summary: 'Recoger una vez la clave de sesión después de Google',
+      response: { 200: sessionResponse, 204: { type: 'null' }, ...errors } },
+  }, async (request, reply) => {
+    const signed = request.cookies[handoffCookie];
+    reply.clearCookie(handoffCookie, flowCookieOptions);
+    if (!deps.google) return reply.code(204).send();
+    const token = request.cookies[SESSION_COOKIE];
+    const cookie = signed ? request.unsignCookie(signed) : null;
+    if (!deps.google || !token || !cookie?.valid || !cookie.value || !/^[\w-]{43}$/.test(cookie.value)) return reply.code(204).send();
+    const session = await service.getSession(token);
+    if (!session) return reply.code(204).send();
+    const handoff = await deps.google.states.consume(`handoff:${cookie.value}`, googleHash(token));
+    if (!handoff) return reply.code(204).send();
+    return { user: session.user, txKey: bytesToBase64Url(session.txKey), serverTime: new Date().toISOString() };
+  });
+
   // bodyLimit: un email y una contraseña de hasta 256 caracteres entran de sobra en 4 KB.
+  // Credenciales locales y bootstrap OAuth entregan K_tx protegida por TLS.
   app.post('/auth/register', {
     preHandler: limitAuth,
     bodyLimit: AUTH_BODY_LIMIT,
-    schema: { tags: ['auth'], summary: 'Crear una cuenta e iniciar sesión', ...noSession, body: credentials(true), response: { 201: wrap('user', 'User'), ...errors } },
+    config: PLAIN_CHANNEL,
+    schema: { tags: ['auth'], summary: 'Crear una cuenta e iniciar sesión', ...noSession, body: credentials(true), response: { 201: sessionResponse, ...errors } },
   }, async (request, reply) => {
     const body = objectBody(request);
     await dropCurrentSession(request);
     const session = await service.register({ email: body.email, password: body.password, name: body.name });
-    return setSession(reply, session).code(201).send({ user: session.user });
+    return setSession(reply, session).code(201).send(sessionBody(session));
   });
 
   app.post('/auth/login', {
     preHandler: limitAuth,
     bodyLimit: AUTH_BODY_LIMIT,
-    schema: { tags: ['auth'], summary: 'Iniciar sesión (deja la cookie sid)', ...noSession, body: credentials(false), response: { 200: wrap('user', 'User'), ...errors } },
+    config: PLAIN_CHANNEL,
+    schema: { tags: ['auth'], summary: 'Iniciar sesión (deja la cookie sid)', ...noSession, body: credentials(false), response: { 200: sessionResponse, ...errors } },
   }, async (request, reply) => {
     const body = objectBody(request);
     await dropCurrentSession(request);
     const session = await service.login({ email: body.email, password: body.password });
-    return setSession(reply, session).send({ user: session.user });
+    return setSession(reply, session).send(sessionBody(session));
   });
 
   app.post('/auth/logout', { schema: { tags: ['auth'], summary: 'Cerrar la sesión', response: { 204: { type: 'null', description: 'Sin contenido' } } } }, async (request, reply) => {

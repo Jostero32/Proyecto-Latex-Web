@@ -8,12 +8,12 @@
     "start": "tsx src/index.ts",
     "typecheck": "tsc --noEmit",
     "db:generate": "drizzle-kit generate",
+    "rotate": "tsx --env-file-if-exists=../.env src/rotate-keys.ts",
     "test": "vitest run"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1169.0",
     "@fastify/cookie": "^11.1.5",
-    "@fastify/multipart": "^10.1.8",
     "@fastify/rate-limit": "^11.2.2",
     "@fastify/swagger": "^9.9.5",
     "@fastify/swagger-ui": "^6.1.4",

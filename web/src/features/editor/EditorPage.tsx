@@ -13,7 +13,7 @@ import { Button, IconButton } from '../../components/Button';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { Icon, type IconName } from '../../components/Icon';
 import { Notice } from '../../components/Notice';
-import { download, errorMessage, fetchApi, isApiError } from '../../lib/api';
+import { download, errorMessage, fetchApi, isApiError, useObjectUrl } from '../../lib/api';
 import { formatBytes, MOD_KEY } from '../../lib/format';
 import { useCurrentUser } from '../auth/api';
 import { exportUrl, projectKey, projectsKey, useDeleteProject, useProject, useUpdateProject } from '../projects/api';
@@ -631,10 +631,16 @@ function SyncButton({ onClick }: { onClick: () => void }) {
 }
 
 function BinaryView({ file, url }: { file: ProjectFile; url: string }) {
+  // La imagen llega cifrada: se descifra y se muestra desde un blob: local.
+  const preview = useObjectUrl(isImage(file.path) ? url : null);
   return (
     <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 overflow-auto bg-bg p-8">
       {isImage(file.path) ? (
-        <img src={url} alt={baseName(file.path)} className="max-h-[60vh] max-w-full rounded-md border border-border bg-white object-contain" />
+        preview ? (
+          <img src={preview} alt={baseName(file.path)} className="max-h-[60vh] max-w-full rounded-md border border-border bg-white object-contain" />
+        ) : (
+          <div aria-busy="true" aria-label="Cargando la imagen" className="h-40 w-40 animate-pulse rounded-md border border-border bg-surface-2" />
+        )
       ) : (
         <div className="flex h-40 w-32 items-center justify-center rounded border-[1.5px] border-dashed border-border-input text-muted">
           <Icon name={fileIcon(file.path)} size={32} strokeWidth={1.4} />

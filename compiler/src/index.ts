@@ -1,7 +1,14 @@
 import { statfs } from 'node:fs/promises';
 import { Worker } from 'bullmq';
 import { Redis } from 'ioredis';
-import { COMPILE_QUEUE, type CompileJobData, type CompileJobResult, type ServiceName } from '@latexweb/shared';
+import {
+  COMPILE_QUEUE,
+  openJobData,
+  sealJobResult,
+  type SealedCompileJob,
+  type SealedCompileResult,
+  type ServiceName,
+} from '@latexweb/shared';
 import { loadConfig } from './config';
 import { checkDocker, MIN_API_FOR_VOLUME_SUBPATH, resolveContainerUser } from './docker';
 import { createCompileProcessor } from './processor';
@@ -32,7 +39,7 @@ async function main(): Promise<void> {
     maxLogBytes: config.maxLogBytes,
     containerUser,
   });
-  const storage = createStorage(config.storage);
+  const storage = createStorage(config.storage, config.atRest);
 
   // Restos de compilaciones interrumpidas: al arrancar y periódicamente.
   const sweep = async () => {
@@ -64,19 +71,22 @@ async function main(): Promise<void> {
       return stats.bavail * stats.bsize;
     },
   });
-  const worker = new Worker<CompileJobData, CompileJobResult>(COMPILE_QUEUE, processor, {
-    connection,
-    concurrency: config.concurrency,
-  });
+  // En Redis el payload y el resultado van sellados con la clave de reposo (docs/specs/cifrado.md).
+  const worker = new Worker<SealedCompileJob, SealedCompileResult>(
+    COMPILE_QUEUE,
+    async (job) => {
+      const data = openJobData(config.atRest, job.data);
+      return sealJobResult(config.atRest, job.data.compilationId, await processor({ id: job.id, data }));
+    },
+    { connection, concurrency: config.concurrency },
+  );
 
   worker.on('ready', () =>
     console.log(
       `[${service}] escuchando la cola "${COMPILE_QUEUE}" (concurrencia ${config.concurrency}, imagen ${config.image}, trabajo en ${config.workDir})`,
     ),
   );
-  worker.on('completed', (job, result) =>
-    console.log(`[${service}] ${job.id}: ${result.outcome} en ${result.durationMs} ms`),
-  );
+  worker.on('completed', (job) => console.log(`[${service}] ${job.id}: terminado`));
   worker.on('failed', (job, error) => console.error(`[${service}] ${job?.id ?? '?'}: falló (${error.message})`));
 
   const shutdown = async () => {

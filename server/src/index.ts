@@ -1,6 +1,8 @@
 import { Redis } from 'ioredis';
 import type { ServiceName } from '@latexweb/shared';
 import { buildApp } from './app';
+import { rotateObjects, rotateRows } from './at-rest';
+import { redisReplayGuard } from './channel';
 import { loadConfig } from './config';
 import { closeDb, createDb, migrateDb } from './db';
 import { createAuthService } from './features/auth/service';
@@ -23,16 +25,21 @@ async function main(): Promise<void> {
   redis.on('error', () => {
     // ioredis reintenta la conexión solo; los errores de cada comando se manejan donde se usan.
   });
-  const queue = createBullCompileQueue(redis, config.compile.ttlSeconds);
-  const db = createDb(config.databaseUrl);
+  const queue = createBullCompileQueue(redis, config.compile.ttlSeconds, config.atRest.ring);
+  const db = createDb(config.databaseUrl, config.atRest);
   await migrateDb(db);
-  const auth = createAuthService(db);
-  const storage = createStorage(config.storage);
+  const auth = createAuthService(db, { atRest: config.atRest.ring });
+  const storage = createStorage(config.storage, config.atRest.ring);
   await storage.ensureBucket();
+  // Datos de antes del cifrado (versión 0): se cifran con la versión actual antes de atender peticiones.
+  const legacyRows = await rotateRows(db, { onlyLegacy: true });
+  const legacyObjects = await rotateObjects(storage, { onlyLegacy: true });
+  const legacy = Object.values(legacyRows).reduce((a, b) => a + b, 0) + legacyObjects.resealed + legacyObjects.deleted;
+  if (legacy > 0) console.log(`[${service}] datos legados cifrados:`, legacyRows, legacyObjects);
 
   const app = await buildApp(
     {
-      auth: { service: auth, cookieSecure: config.cookieSecure, redis,
+      auth: { service: auth, cookieSecure: config.cookieSecure, redis, replay: redisReplayGuard(redis),
         ...(config.google ? { google: {
           provider: createGoogleProvider(config.google), states: createRedisGoogleStates(redis), cookieSecret: config.google.cookieSecret,
         } } : {}),

@@ -28,6 +28,11 @@ flowchart LR
   contenedor de TeX Live sin red y con límites, y sube el PDF, el log y el SyncTeX.
 - **Permisos:** toda acción sobre un proyecto, también en el WebSocket, pasa por la misma verificación de
   acceso.
+- **Cifrado propio** ([`docs/specs/cifrado.md`](docs/specs/cifrado.md)): AES-256-GCM implementado a mano en
+  `shared/src/crypto/`, sin librerías de cifrado. Login, registro y la recogida única posterior a Google entregan K_tx mediante TLS.
+  Las rutas privadas de `/api` usan sobres con anti-replay; los avisos/proveedores públicos, OAuth,
+  health y documentación son excepciones explícitas. Cada trama del WebSocket va sellada. En reposo, el nombre y las rutas de los proyectos, el texto, los binarios, los PDF y los
+  jobs se guardan cifrados con una clave versionada que se puede rotar.
 
 ## Requisitos
 - Docker (Docker Desktop o Engine 28 o posterior).
@@ -35,7 +40,7 @@ flowchart LR
 
 ## Levantar todo con Docker
 ```sh
-cp .env.example .env        # opcional: todo tiene valores por defecto
+cp .env.example .env        # y generar las claves AT_REST_* (ver el comentario en el archivo)
 docker compose up -d --build
 ```
 La primera vez tarda: construye la imagen de TeX Live completa (~5 GB). Después:
@@ -67,7 +72,8 @@ pnpm dev                    # server, compiler y web (Vite en http://127.0.0.1:5
 Para descargar los cambios en una copia clonada desde GitHub:
 
 ```sh
-git pull --ff-only origin main
+git switch develop
+git pull --ff-only origin develop
 docker compose up -d --build
 ```
 
@@ -86,6 +92,19 @@ Las correcciones y la configuración de HSTS de Nginx Proxy Manager están docum
 | `pnpm test:compile` | Compilaciones reales con Docker y TeX Live (lentas) |
 | `pnpm lint` / `pnpm typecheck` | ESLint y TypeScript |
 | `pnpm db:generate` | Genera la migración después de cambiar `server/src/schema.ts` |
+| `pnpm crypto:demo` | Demostración de AES-256-GCM, CMAC, la fuerza bruta de DES y OTP |
+| `pnpm crypto:rotate` | Vuelve a cifrar Postgres y MinIO con la versión actual de la clave de reposo |
+
+### Rotar la clave de reposo
+1. Generar una clave nueva y agregarla: `AT_REST_KEYS=1:<vieja>,2:<nueva>`, `AT_REST_KEY_VERSION=2`.
+2. Reiniciar server y compiler (`docker compose up -d server compiler`): lo nuevo ya se cifra con la 2.
+3. `pnpm crypto:rotate` (con `DATABASE_URL` y `S3_ENDPOINT` del despliegue): informa cuántas filas y
+   objetos hay por versión antes y después.
+4. Con la versión 1 en 0, quitarla (`AT_REST_KEYS=2:<nueva>`) y reiniciar.
+
+Las claves no se guardan en el repositorio y necesitan respaldo: sin ellas los datos no se recuperan.
+Al actualizar desde una versión sin cifrado, el server cifra solo los datos existentes al arrancar, y
+todos tienen que volver a iniciar sesión una vez.
 
 ## Estructura
 Monorepo con pnpm workspaces: las apps comparten los contratos de la API y la validación de rutas
@@ -195,3 +214,30 @@ El aviso `2026-11-27.2` explica el historial, requiere nueva aceptación y debe 
 reconstruyendo **server y web**. La bitácora se conserva al borrar proyectos; los registros pendientes
 exigen comprobar el estado real antes de repetir la operación. Detalles, pruebas y límites en
 [revisión de peticiones manipuladas](docs/revision-peticiones-manipuladas.md).
+
+## Integración de cifrado en develop
+
+La migración nueva es `0007_integrar_cifrado.sql`; se conservan sin cambios las migraciones 0000–0006
+que ya tenía develop. Además de proyectos/archivos/documentos, los snapshots de `mutation_audit`
+se cifran con AES-256-GCM, versión de clave y AAD de fila/columna. `crypto:rotate` también los incluye.
+Las sesiones anteriores se invalidan una vez; Google conserva su flujo y recoge K_tx en un POST de
+un solo uso ligado a cookie HttpOnly firmada y sesión, sin claves en la URL.
+
+Antes de actualizar, respalda BD, objetos y `.env`, deja terminar las compilaciones en curso y añade
+a `.env` las claves `AT_REST_KEYS`, `AT_REST_KEY_VERSION` y `AT_REST_INDEX_KEY` descritas arriba.
+Son secretos distintos de GOOGLE_CLIENT_SECRET y SESSION_SECRET. No regeneres claves existentes.
+Server y compiler deben usar el mismo anillo. No cambian puertos ni el dominio permitido.
+
+```sh
+git fetch origin
+git switch develop
+git pull --ff-only origin develop
+sudo docker compose up -d --build server compiler web
+```
+
+Se reconstruyen juntos los tres servicios: el frontend necesita el nuevo protocolo y el worker,
+las claves y el formato de trabajos cifrados. No borrar volúmenes. El primer arranque cifra los datos
+legados; los artefactos temporales de compilaciones previas se descartan y pueden recompilarse.
+Los jobs antiguos no se convierten en jobs cifrados: termina la cola antes de cambiar de versión.
+Conservar las claves y el índice permite leer los datos y mantener sus rutas en futuras actualizaciones.
+Detalles y límites: [revisión de integración](docs/revision-integracion-cifrado.md).

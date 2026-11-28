@@ -1,15 +1,16 @@
 // Colaboración en vivo de un proyecto: un Y.Doc y un HocuspocusProvider por proyecto abierto. El texto de
 // cada archivo es `files[fileId]` (Y.Text); la presencia viaja por awareness. La cookie de sesión va sola
-// con el WebSocket (mismo origen, por el proxy de Vite).
+// con el WebSocket (mismo origen, por el proxy de Vite), y cada trama va sellada con K_tx (sealed-socket.ts).
 //
 // El server cierra un documento con un mensaje CLOSE: `permissions-changed` (cambió el rol o te quitaron)
 // o `document-too-large`. En los dos casos se arma una sesión nueva, que vuelve a pasar por los permisos
 // y trae el estado del server.
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
-import { HocuspocusProvider } from '@hocuspocus/provider';
+import { HocuspocusProvider, HocuspocusProviderWebsocket } from '@hocuspocus/provider';
 import type { Awareness } from 'y-protocols/awareness';
 import * as Y from 'yjs';
 import { colorFor } from '../../components/Avatar';
+import { SealedWebSocket } from './sealed-socket';
 
 export type CollabStatus = 'connecting' | 'connected' | 'disconnected';
 export type CollabNotice = 'permisos' | 'doc-grande' | null;
@@ -73,6 +74,7 @@ class ProjectCollab {
   private snapshot: CollabSnapshot = EMPTY;
   private listeners = new Set<() => void>();
   private provider: HocuspocusProvider | null = null;
+  private socket: HocuspocusProviderWebsocket | null = null;
   private fileId: string | null = null;
   private onServerNotice: (notice: string) => void = () => {};
 
@@ -96,8 +98,13 @@ class ProjectCollab {
   connect() {
     if (this.provider) return;
     const doc = new Y.Doc();
-    const provider = new HocuspocusProvider({
+    // Socket propio: cada trama va sellada con K_tx (sealed-socket.ts).
+    const socket = new HocuspocusProviderWebsocket({
       url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/collab`,
+      WebSocketPolyfill: SealedWebSocket,
+    });
+    const provider = new HocuspocusProvider({
+      websocketProvider: socket,
       name: `project:${this.projectId}`,
       document: doc,
       onStatus: ({ status }) => this.set({ status: status as CollabStatus }),
@@ -118,6 +125,8 @@ class ProjectCollab {
         else if (event.reason === 'document-too-large') this.restart('doc-grande');
       },
     });
+    // Con un socket propio, el provider no se conecta solo.
+    provider.attach();
     doc.getMap('files').observe(() => this.set({ filesVersion: this.snapshot.filesVersion + 1 }));
     const awareness = provider.awareness;
     if (awareness) {
@@ -125,14 +134,19 @@ class ProjectCollab {
       awareness.on('change', () => this.set({ peers: this.readPeers(awareness) }));
     }
     this.provider = provider;
+    this.socket = socket;
     this.set({ ...EMPTY, notice: this.snapshot.notice, doc, awareness });
   }
 
   destroy() {
     const provider = this.provider;
+    const socket = this.socket;
     this.provider = null;
+    this.socket = null;
     if (!provider) return;
     provider.destroy();
+    // El socket es propio (no lo maneja el provider): se cierra aparte.
+    socket?.destroy();
     provider.document.destroy();
   }
 

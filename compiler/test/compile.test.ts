@@ -11,7 +11,9 @@ import { fileURLToPath } from 'node:url';
 import { CreateBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import {
   compilationArtifactKey,
-  compilationInputPrefix,
+  compilationInputKey,
+  compilationManifestKey,
+  randomBytes,
   DEFAULT_ENGINE,
   detectEngineFromSource,
   type CompileJobResult,
@@ -49,7 +51,8 @@ interface Compiled extends CompileJobResult {
 }
 
 describe('compilación real de proyectos', () => {
-  const storage = createStorage(S3);
+  // Claves de reposo de esta corrida (aleatorias).
+  const storage = createStorage(S3, { current: 1, keys: new Map([[1, randomBytes(32)]]) });
   let root: string;
 
   beforeAll(async () => {
@@ -93,7 +96,10 @@ describe('compilación real de proyectos', () => {
     } else {
       for (const [name, content] of Object.entries(source.files)) files[name] = Buffer.from(content);
     }
-    for (const [path, data] of Object.entries(files)) await storage.put(compilationInputPrefix(id) + path, data);
+    // Como el server: un objeto por archivo (por id, no por ruta) y el manifiesto con las rutas.
+    const manifest = Object.keys(files).map((path, i) => ({ path, key: compilationInputKey(id, `f${i}`), aadKey: compilationInputKey(id, `f${i}`) }));
+    for (const entry of manifest) await storage.put(entry.key, files[entry.path]!);
+    await storage.put(compilationManifestKey(id), Buffer.from(JSON.stringify(manifest)));
 
     const mainFile = options.mainFile ?? 'main.tex';
     const engine = options.engine ?? detectEngineFromSource(files[mainFile]?.toString('utf8') ?? '') ?? DEFAULT_ENGINE;

@@ -1,6 +1,8 @@
 // Configuración de server. Único lugar donde se lee process.env (ver CLAUDE.md).
 import { ConfigError, envPositiveInteger, type Env } from '@latexweb/shared';
 import { GOOGLE_CALLBACK, type GoogleConfig } from './features/auth/google';
+import { envKey, envKeyRing } from '@latexweb/shared';
+import type { AtRestKeys } from './at-rest';
 import type { CompileConfig } from './features/compile/service';
 import type { ProjectLimits } from './features/files/service';
 import { DEFAULT_ALLOWED_HOSTS, DEFAULT_ALLOWED_ORIGINS, type RequestGuardOptions } from './http';
@@ -27,6 +29,11 @@ export interface ServerConfig {
   apiDocs: boolean;
   google?: GoogleConfig;
   mail?: { smtp: MailConfig; publicUrl: string };
+  /**
+   * Claves de reposo versionadas (AT_REST_KEYS, AT_REST_KEY_VERSION) y la del índice ciego de las rutas
+   * (AT_REST_INDEX_KEY). Ver docs/specs/cifrado.md.
+   */
+  atRest: AtRestKeys;
 }
 
 const MB = 1024 * 1024;
@@ -68,6 +75,7 @@ export function loadConfig(env: Env = process.env): ServerConfig {
     apiDocs: env.API_DOCS !== 'false',
     ...(google ? { google } : {}),
     ...(mail ? { mail } : {}),
+    atRest: { ring: envKeyRing(env), indexKey: envKey(env, 'AT_REST_INDEX_KEY') },
   };
 }
 

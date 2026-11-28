@@ -32,9 +32,7 @@ export function useImportProject() {
   const client = useQueryClient();
   return useMutation({
     mutationFn: async ({ file, name }: { file: File; name?: string }) => {
-      const form = new FormData();
-      if (name) form.append('name', name);
-      form.append('file', file, file.name);
+      const form = [...(name ? [{ name: 'name', data: name }] : []), { name: 'file', filename: file.name, data: file }];
       return (await api<ProjectResponse>('/projects/import', { method: 'POST', form })).project;
     },
     onSuccess: () => client.invalidateQueries({ queryKey: projectsKey }),

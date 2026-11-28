@@ -8,22 +8,22 @@ import { buildApp } from '../src/app';
 import { closeDb } from '../src/db';
 import { createAuthService, type SessionResult } from '../src/features/auth/service';
 import { privacyAcceptances } from '../src/schema';
-import { fakeQueue, LIMITS, ORIGIN, resetDb, testDb, testStorage } from './helpers';
+import { fakeQueue, LIMITS, ORIGIN, sealedInject, testReplay, resetDb, testDb, testStorage } from './helpers';
 
 const db = testDb();
 const storage = testStorage();
-const auth = createAuthService(db);
+const auth = createAuthService(db, { atRest: db.atRest.ring });
 let app: FastifyInstance;
 beforeEach(async () => {
   await resetDb(db);
-  app = await buildApp({ auth: { service: auth, cookieSecure: false }, projects: {
+  app = await buildApp({ auth: { service: auth, cookieSecure: false, replay: testReplay() }, projects: {
     db, storage, limits: LIMITS, queue: fakeQueue(), compile: { maxQueued: 5, ttlSeconds: 3600 },
   } });
 });
 afterEach(() => app.close());
 afterAll(async () => { await closeDb(db); storage.close(); });
 const request = (session: SessionResult, url: string, payload?: object, origin: string | null = ORIGIN) =>
-  app.inject({ method: payload ? 'POST' : 'GET', url, headers: { cookie: `sid=${session.token}`, ...(origin ? { origin } : {}) }, ...(payload ? { payload } : {}) });
+  sealedInject(app, { cookie: `sid=${session.token}`, txKey: session.txKey }, { method: payload ? 'POST' : 'GET', url, headers: { origin: origin ?? '' }, ...(payload ? { payload } : {}) });
 const accept = (session: SessionResult, payload: object = { accepted: true, version: PRIVACY_NOTICE.version }) => request(session, '/api/auth/privacy/accept', payload);
 
 async function upgrade(cookie: string): Promise<string> {

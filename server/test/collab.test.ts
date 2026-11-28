@@ -2,17 +2,18 @@
 // permisos por proyecto (lector en solo lectura, ajeno rechazado), cierre de conexiones al quitar
 // permisos, avisos `files-changed`, tope de documento y persistencia en Postgres.
 import { and, eq } from 'drizzle-orm';
+import { openAuditEvent } from '../src/at-rest';
 import { mutationAudit, projectMembers } from '../src/schema';
 import type { AddressInfo } from 'node:net';
 import { connect } from 'node:net';
-import type { ProjectFile, ProjectSummary } from '@latexweb/shared';
+import { base64ToBytes, FrameOpener, FrameSealer, openHello, type ProjectFile, type ProjectSummary } from '@latexweb/shared';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { buildApp } from '../src/app';
 import { closeDb } from '../src/db';
-import { COLLAB_PATH } from '../src/features/collab/websocket';
-import { LIMITS, ORIGIN, projectsApp, resetDb, testDb, testStorage, type Client, type ProjectsHarness } from './helpers';
+import { COLLAB_PATH, INVALID_FRAME_CODE } from '../src/features/collab/websocket';
+import { LIMITS, ORIGIN, projectsApp, resetDb, sealedClient, sealedInject, testDb, testStorage, type Client, type ProjectsHarness } from './helpers';
 
 /**
  * Manda una petición de upgrade cruda a `base` y devuelve la primera línea de la respuesta.
@@ -135,10 +136,17 @@ type Event =
   | { kind: 'denied' }
   | { kind: 'stateless'; payload: string }
   | { kind: 'close'; reason: string }
-  | { kind: 'saved'; ok: boolean };
+  | { kind: 'saved'; ok: boolean }
+  | { kind: 'socket-closed'; code: number };
 
 interface YClient {
   events: Event[];
+  /** Tramas tal como llegaron por el cable (selladas), en orden. */
+  wire: Uint8Array[];
+  /** Las tramas selladas que mandó este cliente, en orden. */
+  sent: Uint8Array[];
+  /** Manda bytes tal cual, sin sellar (para probar tramas copiadas o repetidas). */
+  sendRaw(bytes: Uint8Array): void;
   text(fileId: string): string;
   edit(fileId: string, fn: (text: Y.Text) => void): void;
   close(): void;
@@ -148,20 +156,35 @@ interface YClient {
 const WebSocketWithHeaders = WebSocket as unknown as new (url: string, init: { headers: Record<string, string> }) => WebSocket;
 const REMOTE = Symbol('remoto');
 
-/** Cliente mínimo: se autentica, sincroniza el documento del proyecto y envía sus cambios. */
-async function yClient(base: string, projectId: string, cookie: string): Promise<YClient> {
+/**
+ * Cliente mínimo: espera el saludo sellado, se autentica, sincroniza el documento del proyecto y envía
+ * sus cambios. Cada trama sale y entra sellada con K_tx, como en la web (sealed-socket.ts).
+ */
+async function yClient(base: string, projectId: string, session: { cookie: string; txKey: Uint8Array }): Promise<YClient> {
   const name = `project:${projectId}`;
-  const socket = new WebSocketWithHeaders(`ws://${base}${COLLAB_PATH}`, { headers: { cookie, origin: ORIGIN } });
+  const socket = new WebSocketWithHeaders(`ws://${base}${COLLAB_PATH}`, { headers: { cookie: session.cookie, origin: ORIGIN } });
   socket.binaryType = 'arraybuffer';
-  await new Promise((resolve, reject) => {
-    socket.addEventListener('open', resolve, { once: true });
+  const wire: Uint8Array[] = [];
+  const sent: Uint8Array[] = [];
+  const events: Event[] = [];
+  socket.addEventListener('close', (event: { code: number }) => events.push({ kind: 'socket-closed', code: event.code }));
+  const hello = await new Promise<Uint8Array>((resolve, reject) => {
+    socket.addEventListener('message', (event: MessageEvent) => resolve(new Uint8Array(event.data as ArrayBuffer)), { once: true });
     socket.addEventListener('error', reject, { once: true });
   });
+  const connectionId = openHello(session.txKey, hello);
+  const sealer = new FrameSealer(session.txKey, connectionId, 'c2s');
+  const opener = new FrameOpener(session.txKey, connectionId, 's2c');
   const doc = new Y.Doc();
-  const events: Event[] = [];
-  const send = (bytes: number[]) => socket.send(Uint8Array.from([...varString(name), ...bytes]));
+  const send = (bytes: number[]) => {
+    const sealed = sealer.seal(Uint8Array.from([...varString(name), ...bytes]));
+    sent.push(sealed);
+    socket.send(sealed);
+  };
   socket.addEventListener('message', (event: MessageEvent) => {
-    const reader = new Reader(new Uint8Array(event.data as ArrayBuffer));
+    const raw = new Uint8Array(event.data as ArrayBuffer);
+    wire.push(raw);
+    const reader = new Reader(opener.open(raw));
     if (reader.varString() !== name) return;
     const type = reader.varUint();
     if (type === SYNC) {
@@ -181,6 +204,9 @@ async function yClient(base: string, projectId: string, cookie: string): Promise
   await expect.poll(() => events.find((e) => e.kind === 'authenticated' || e.kind === 'denied')).toBeDefined();
   return {
     events,
+    wire,
+    sent,
+    sendRaw: (bytes) => socket.send(bytes),
     text: (fileId) => doc.getMap<Y.Text>('files').get(fileId)?.toString() ?? '',
     edit(fileId, fn) {
       const text = doc.getMap<Y.Text>('files').get(fileId);
@@ -223,7 +249,7 @@ describe('colaboración en un proyecto', () => {
   });
 
   const open = async (client: Client) => {
-    const y = await yClient(base, project.id, client.cookie);
+    const y = await yClient(base, project.id, client);
     clients.push(y);
     return y;
   };
@@ -250,7 +276,8 @@ describe('colaboración en un proyecto', () => {
     await expect.poll(async () => (await db.select().from(mutationAudit).where(and(
       eq(mutationAudit.projectId, project.id), eq(mutationAudit.source, 'collab'), eq(mutationAudit.outcome, 'applied'),
     ))).length).toBe(1);
-    const [entry] = await db.select().from(mutationAudit).where(eq(mutationAudit.source, 'collab'));
+    const [rawEntry] = await db.select().from(mutationAudit).where(eq(mutationAudit.source, 'collab'));
+    const entry = rawEntry ? openAuditEvent(db.atRest, rawEntry) : undefined;
     expect(entry).toMatchObject({ actorId: owner.userId, outcome: 'applied' });
     expect(entry?.before?.snapshotSha256).not.toBe(entry?.after?.snapshotSha256);
     expect(JSON.stringify(entry)).not.toContain('hola desde A');
@@ -258,7 +285,7 @@ describe('colaboración en un proyecto', () => {
     // Al cerrar, el server guarda los documentos abiertos; otro server los lee de Postgres.
     await harness.app.close();
     await start();
-    const get = (url: string) => harness.app.inject({ method: 'GET', url, headers: { cookie: owner.cookie } });
+    const get = (url: string) => sealedClient(harness.app, owner).get(url);
     const after = await get(file);
     expect(after.body).toMatch(/^% hola desde A\n/);
     const [main] = (await get(`/api/projects/${project.id}/files`)).json<{ files: ProjectFile[] }>().files;
@@ -279,11 +306,50 @@ describe('colaboración en un proyecto', () => {
     await expect.poll(() => a.text(mainId)).toContain('PRIVADO_B');
     a.edit(mainId, (text) => text.delete(0, 1));
     await expect.poll(async () => (await events()).length).toBe(3);
-    for (const event of await events()) {
+    for (const raw of await events()) {
+      const event = openAuditEvent(db.atRest, raw);
       expect(event.before?.snapshotSha256).not.toBe(event.after?.snapshotSha256);
       expect(event.after?.updateSha256).toMatch(/^[a-f0-9]{64}$/);
       expect(JSON.stringify(event)).not.toContain('PRIVADO_');
     }
+  });
+
+  it('las tramas viajan selladas: el texto no aparece en el cable', async () => {
+    const a = await open(owner);
+    const b = await open(await member('editor@ejemplo.com', 'editor'));
+    a.edit(mainId, (text) => text.insert(0, '% SECRETO-EN-VIVO\n'));
+    await expect.poll(() => b.text(mainId)).toMatch(/^% SECRETO-EN-VIVO/);
+    const onTheWire = Buffer.concat([...a.wire, ...a.sent, ...b.wire, ...b.sent]).toString('latin1');
+    expect(onTheWire).not.toContain('SECRETO-EN-VIVO');
+    expect(onTheWire).not.toContain('documentclass');
+    expect(onTheWire).not.toContain(`project:${project.id}`);
+  });
+
+  it('una trama copiada a otra conexión o repetida cierra la conexión y no se aplica', async () => {
+    const a = await open(owner);
+    const b = await open(owner);
+    await expect.poll(() => a.text(mainId)).toContain('\\documentclass');
+    a.edit(mainId, (text) => text.insert(0, 'UNA-VEZ '));
+    await expect.poll(() => b.text(mainId)).toMatch(/^UNA-VEZ /);
+    const edit = a.sent.at(-1)!;
+
+    // La misma trama en la conexión de b: otro id de conexión en el AAD, la etiqueta no coincide.
+    b.sendRaw(edit);
+    await expect.poll(() => b.events).toContainEqual({ kind: 'socket-closed', code: INVALID_FRAME_CODE });
+
+    // La misma trama otra vez en la conexión de a: seq repetido.
+    a.sendRaw(edit);
+    await expect.poll(() => a.events).toContainEqual({ kind: 'socket-closed', code: INVALID_FRAME_CODE });
+
+    const c = await open(owner);
+    await expect.poll(() => c.text(mainId)).toContain('\\documentclass');
+    expect(c.text(mainId)).toMatch(/^UNA-VEZ \\documentclass/);
+  });
+
+  it('una trama en claro o con otra clave cierra la conexión', async () => {
+    const a = await open(owner);
+    a.sendRaw(Uint8Array.from([1, 2, 3]));
+    await expect.poll(() => a.events).toContainEqual({ kind: 'socket-closed', code: INVALID_FRAME_CODE });
   });
 
   it('un lector entra en solo lectura y sus cambios no se aplican; un ajeno es rechazado', async () => {
@@ -334,9 +400,8 @@ describe('colaboración en un proyecto', () => {
       payload: { email: 'duena@ejemplo.com', password: 'clave-larga-1' },
     });
     const cookie = login.cookies.find((c) => c.name === 'sid');
-    const stored = await harness.app.inject({
-      url: `/api/projects/${project.id}/files/${mainId}`, headers: { cookie: `sid=${cookie?.value}` },
-    });
+    const session = { cookie: `sid=${cookie?.value}`, txKey: base64ToBytes(login.json<{ txKey: string }>().txKey) };
+    const stored = await sealedInject(harness.app, session, { method: 'GET', url: `/api/projects/${project.id}/files/${mainId}` });
     expect(stored.statusCode).toBe(200);
     expect(stored.body).not.toContain('SESION_REVOCADA');
   });

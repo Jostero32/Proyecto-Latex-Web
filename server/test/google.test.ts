@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LoginTicket, OAuth2Client, type GetTokenOptions, type Credentials, type VerifyIdTokenOptions, type TokenPayload } from 'google-auth-library';
 import { loadConfig } from '../src/config';
@@ -8,7 +9,9 @@ const payload: TokenPayload = {
   iss: 'https://accounts.google.com', aud: 'client.apps.googleusercontent.com',
   sub: 'google-123', iat: 1, exp: 9999999999, email: 'Ana@Example.com', email_verified: true, nonce: 'nonce',
 };
+const cryptoEnv = { AT_REST_KEYS: '1:' + randomBytes(32).toString('base64'), AT_REST_KEY_VERSION: '1', AT_REST_INDEX_KEY: randomBytes(32).toString('base64') };
 const env = {
+  ...cryptoEnv,
   GOOGLE_CLIENT_ID: payload.aud, GOOGLE_CLIENT_SECRET: 'server-only-secret',
   SESSION_SECRET: 'test-session-secret-longer-than-32-bytes', PUBLIC_URL: 'https://pliego.duckdns.org', COOKIE_SECURE: 'true',
 };
@@ -16,7 +19,7 @@ const env = {
 describe('Google OIDC y configuración', () => {
   it('deriva el callback canónico de PUBLIC_URL y rechaza configuración parcial o insegura', () => {
     expect(loadConfig(env).google?.redirectUri).toBe('https://pliego.duckdns.org/api/auth/google/callback');
-    expect(loadConfig({}).google).toBeUndefined();
+    expect(loadConfig(cryptoEnv).google).toBeUndefined();
     expect(() => loadConfig({ GOOGLE_CLIENT_ID: 'id' })).toThrow('Google requiere');
     expect(() => loadConfig({ ...env, SESSION_SECRET: 'short' })).toThrow('Google requiere');
     expect(() => loadConfig({ ...env, PUBLIC_URL: 'http://pliego.duckdns.org' })).toThrow('HTTPS');

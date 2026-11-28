@@ -50,6 +50,13 @@
       "when": 1795832113822,
       "tag": "0006_bitacora_mutaciones",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1795886391746,
+      "tag": "0007_integrar_cifrado",
+      "breakpoints": true
     }
   ]
 }

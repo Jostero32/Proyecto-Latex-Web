@@ -3,12 +3,15 @@
 import { randomUUID } from 'node:crypto';
 import {
   compilationArtifactKey,
-  compilationInputPrefix,
+  compilationManifestKey,
+  sealJobResult,
   type Compilation,
-  type CompileJobData,
   type CompileJobResult,
   type ProjectFile,
   type ProjectSummary,
+  type SealedCompileJob,
+  type SealedCompileResult,
+  type SnapshotEntry,
 } from '@latexweb/shared';
 import { Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
@@ -16,7 +19,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { closeDb } from '../src/db';
 import { createBullCompileQueue, type CompileQueue } from '../src/features/compile/queue';
 import { toCompilation } from '../src/features/compile/service';
-import { projectsApp, resetDb, testDb, testStorage, type Client, type ProjectsHarness } from './helpers';
+import { projectsApp, resetDb, TEST_AT_REST, testDb, testStorage, type Client, type ProjectsHarness } from './helpers';
 
 const db = testDb();
 const storage = testStorage();
@@ -79,10 +82,21 @@ describe('compilar un proyecto', () => {
     expect(compilation).toMatchObject({ projectId: project.id, status: 'queued', engine: 'xelatex', mainFile: 'main.tex' });
     expect(harness.queue.added).toEqual([{ compilationId: compilation.id, mainFile: 'main.tex', engine: 'xelatex' }]);
 
-    const input = compilationInputPrefix(compilation.id);
-    expect((await storage.getBuffer(`${input}main.tex`))?.toString()).toContain('Hola');
-    expect((await storage.getBuffer(`${input}capitulos/uno.tex`))?.toString()).toBe('Uno');
-    expect(await storage.getBuffer(`${input}figuras/logo.png`)).toEqual(PNG);
+    // La instantánea va por id de archivo: las rutas solo están en el manifiesto cifrado.
+    const manifest = JSON.parse((await storage.getBuffer(compilationManifestKey(compilation.id)))?.toString() ?? '[]') as SnapshotEntry[];
+    expect(manifest.map((e) => e.path).sort()).toEqual(['capitulos/uno.tex', 'figuras/logo.png', 'main.tex']);
+    const keys = await storage.list(`compilations/${compilation.id}/`);
+    expect(keys.some((key) => /main\.tex|capitulos|logo/.test(key))).toBe(false);
+    const read = async (path: string) => {
+      const entry = manifest.find((e) => e.path === path);
+      return entry ? storage.getBuffer(entry.key, entry.aadKey) : null;
+    };
+    expect((await read('main.tex'))?.toString()).toContain('Hola');
+    expect((await read('capitulos/uno.tex'))?.toString()).toBe('Uno');
+    // El binario es una copia del objeto del proyecto: conserva su AAD, no se lee con el de la copia.
+    expect(await read('figuras/logo.png')).toEqual(PNG);
+    const logo = manifest.find((e) => e.path === 'figuras/logo.png')!;
+    await expect(storage.getBuffer(logo.key)).rejects.toThrow();
   });
 
   it('estado con diagnósticos y descarga de PDF, log y SyncTeX', async () => {
@@ -156,13 +170,14 @@ describe('cola de BullMQ con Redis real', () => {
   let connection: Redis;
   let workerConnection: Redis;
   let bull: CompileQueue;
-  let worker: Worker<CompileJobData, CompileJobResult>;
+  let worker: Worker<SealedCompileJob, SealedCompileResult>;
 
   beforeAll(async () => {
     connection = new Redis(REDIS_URL, { maxRetriesPerRequest: null });
     workerConnection = new Redis(REDIS_URL, { maxRetriesPerRequest: null });
-    bull = createBullCompileQueue(connection, 3600, name);
-    worker = new Worker<CompileJobData, CompileJobResult>(name, async () => ({ ...RESULT, hasPdf: false }), {
+    bull = createBullCompileQueue(connection, 3600, TEST_AT_REST, name);
+    // Como el compiler: el resultado vuelve sellado.
+    worker = new Worker<SealedCompileJob, SealedCompileResult>(name, async (job) => sealJobResult(TEST_AT_REST, job.data.compilationId, { ...RESULT, hasPdf: false }), {
       connection: workerConnection,
       concurrency: 4,
     });

@@ -1,16 +1,21 @@
 // Compilar un proyecto: instantánea en S3, fila en `compilations` y job en la cola. El estado, los
 // diagnósticos y los artefactos se leen del job y de S3, siempre con el permiso sobre el proyecto.
+// La instantánea va por id de archivo con un manifiesto cifrado que dice cada ruta: las rutas no
+// aparecen en las claves del bucket (docs/specs/cifrado.md).
 import { randomUUID } from 'node:crypto';
 import type { Readable } from 'node:stream';
 import {
   compilationArtifactKey,
-  compilationInputPrefix,
+  compilationInputKey,
+  compilationManifestKey,
   isUuid,
   isValidMainFile,
   type ArtifactKind,
   type Compilation,
+  type SnapshotEntry,
 } from '@latexweb/shared';
 import { eq } from 'drizzle-orm';
+import { openFile } from '../../at-rest';
 import type { Db } from '../../db';
 import { ApiError } from '../../http';
 import { compilations, files, type Project } from '../../schema';
@@ -57,7 +62,7 @@ export function createCompileService({ db, storage, docs, queue, config }: Compi
 
   return {
     async start(project, userId) {
-      const rows = await db.select().from(files).where(eq(files.projectId, project.id));
+      const rows = (await db.select().from(files).where(eq(files.projectId, project.id))).map((row) => openFile(db.atRest, row));
       const main = rows.find((f) => f.path === project.mainFile);
       if (!main || main.kind !== 'text' || !isValidMainFile(project.mainFile)) {
         throw new ApiError(400, 'invalid_main_file', `El documento principal ${project.mainFile} no es un .tex del proyecto`);
@@ -67,13 +72,18 @@ export function createCompileService({ db, storage, docs, queue, config }: Compi
       }
 
       const id = randomUUID();
-      const prefix = compilationInputPrefix(id);
       const texts = await docs.read(project.id, (map) => new Map(rows.map((f) => [f.id, map.get(f.id)?.toString() ?? ''])));
+      // Un binario se copia sin pasar por el server y conserva el AAD de su objeto de origen.
+      const manifest: SnapshotEntry[] = rows.map((file) => {
+        const key = compilationInputKey(id, file.id);
+        return { path: file.path, key, aadKey: file.kind === 'text' ? key : fileKey(project.id, file.id) };
+      });
       await inBatches(rows, SNAPSHOT_CONCURRENCY, (file) =>
         file.kind === 'text'
-          ? storage.put(prefix + file.path, Buffer.from(texts.get(file.id) ?? '', 'utf8'))
-          : storage.copy(fileKey(project.id, file.id), prefix + file.path),
+          ? storage.put(compilationInputKey(id, file.id), Buffer.from(texts.get(file.id) ?? '', 'utf8'))
+          : storage.copy(fileKey(project.id, file.id), compilationInputKey(id, file.id)),
       );
+      await storage.put(compilationManifestKey(id), Buffer.from(JSON.stringify(manifest), 'utf8'));
       const [row] = await db.insert(compilations).values({ id, projectId: project.id, userId }).returning();
       await queue.add({ compilationId: id, mainFile: project.mainFile, engine: project.engine });
       return toCompilation(id, project.id, {

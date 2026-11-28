@@ -7,11 +7,11 @@ import { closeDb } from '../src/db';
 import { createAuthService, type SessionResult } from '../src/features/auth/service';
 import type { InvitationMessage } from '../src/features/sharing/email';
 import { mutationAudit, shareLinks } from '../src/schema';
-import { fakeQueue, LIMITS, ORIGIN, resetDb, testDb, testStorage } from './helpers';
+import { fakeQueue, LIMITS, ORIGIN, sealedInject, testReplay, resetDb, testDb, testStorage } from './helpers';
 
 const db = testDb();
 const storage = testStorage();
-const auth = createAuthService(db);
+const auth = createAuthService(db, { atRest: db.atRest.ring });
 let app: FastifyInstance;
 let owner: SessionResult;
 let projectId: string;
@@ -19,7 +19,7 @@ let messages: InvitationMessage[];
 let failMail: boolean;
 const request = async (session: SessionResult, method: 'GET' | 'POST' | 'DELETE', url: string, payload?: object) => {
   await auth.acceptPrivacy(session.user.id, { accepted: true, version: PRIVACY_NOTICE.version });
-  return app.inject({ method, url, headers: { cookie: `sid=${session.token}`, origin: ORIGIN }, ...(payload ? { payload } : {}) });
+  return sealedInject(app, { cookie: `sid=${session.token}`, txKey: session.txKey }, { method, url, headers: { origin: ORIGIN }, ...(payload ? { payload } : {}) });
 };
 const invited = () => `/api/projects/${projectId}/invitations`;
 const sharePath = () => `/api/share/${new URL(messages.at(-1)!.url).pathname.split('/').at(-1)!}`;
@@ -34,7 +34,7 @@ async function invite(email = 'guest@gmail.com') {
 beforeEach(async () => {
   await resetDb(db);
   messages = []; failMail = false;
-  app = await buildApp({ auth: { service: auth, cookieSecure: false },
+  app = await buildApp({ auth: { service: auth, cookieSecure: false, replay: testReplay() },
     projects: { db, storage, limits: LIMITS, queue: fakeQueue(), compile: { maxQueued: 5, ttlSeconds: 3600 },
       invitations: { publicUrl: 'https://pliego.duckdns.org', async send(message) {
         if (failMail) throw new Error('SMTP secret that must not leak');

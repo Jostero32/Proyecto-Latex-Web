@@ -119,6 +119,10 @@ services:
       # Orígenes web que pueden usar la API y el WebSocket desde un navegador.
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://127.0.0.1:55173,http://localhost:55173}
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:-127.0.0.1,localhost,[::1]}
+      # Claves de reposo (docs/specs/cifrado.md): obligatorias, sin valor por defecto. Ver .env.example.
+      AT_REST_KEYS: ${AT_REST_KEYS:?Falta AT_REST_KEYS en .env (ver .env.example)}
+      AT_REST_KEY_VERSION: ${AT_REST_KEY_VERSION:?Falta AT_REST_KEY_VERSION en .env (ver .env.example)}
+      AT_REST_INDEX_KEY: ${AT_REST_INDEX_KEY:?Falta AT_REST_INDEX_KEY en .env (ver .env.example)}
       # Opcionales: si no se definen en .env, se usan los valores por defecto del código.
       COMPILE_TTL_SECONDS:
       COMPILE_MAX_QUEUED:
@@ -162,6 +166,9 @@ services:
       # Las compilaciones montan su subcarpeta de este volumen (volume-subpath).
       COMPILE_WORK_VOLUME: latexweb-compile-work
       COMPILE_IMAGE: latexweb-texlive:tl2026-2
+      # Lee la instantánea y cifra los artefactos con las mismas claves de reposo que el server.
+      AT_REST_KEYS: ${AT_REST_KEYS:?Falta AT_REST_KEYS en .env (ver .env.example)}
+      AT_REST_KEY_VERSION: ${AT_REST_KEY_VERSION:?Falta AT_REST_KEY_VERSION en .env (ver .env.example)}
       # La CLI de docker escribe su configuración en $DOCKER_CONFIG; la raíz es de solo lectura.
       DOCKER_CONFIG: /tmp/.docker
       COMPILE_TIMEOUT_SECONDS:

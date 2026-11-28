@@ -6,7 +6,7 @@ import { users } from '../src/schema';
 import { resetDb, testDb } from './helpers';
 
 const db = testDb();
-const auth = createAuthService(db);
+const auth = createAuthService(db, { atRest: db.atRest.ring });
 beforeEach(() => resetDb(db));
 afterAll(() => closeDb(db));
 

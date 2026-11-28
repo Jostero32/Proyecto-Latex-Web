@@ -1,5 +1,5 @@
 // Processor sin Docker, Redis ni MinIO: workspace, storage y runContainer falsos.
-import { compilationArtifactKey, compilationInputPrefix } from '@latexweb/shared';
+import { compilationArtifactKey, compilationInputKey, compilationManifestKey } from '@latexweb/shared';
 import { describe, expect, it, vi } from 'vitest';
 import type { RunContainerOptions, RunContainerResult } from '../src/docker';
 import { createCompileProcessor, InfrastructureError, InvalidJobError, type ProcessorDeps } from '../src/processor';
@@ -7,7 +7,6 @@ import type { Artifacts, Workspace } from '../src/workspace';
 
 const ID = '123e4567-e89b-42d3-a456-426614174000';
 const GOOD = { compilationId: ID, engine: 'pdflatex', mainFile: 'main.tex' };
-const INPUT = compilationInputPrefix(ID);
 const LOG = './main.tex:3: Undefined control sequence.\nl.3 \\foo\n';
 
 interface Setup {
@@ -15,14 +14,20 @@ interface Setup {
   runRejects?: Error;
   artifacts?: Partial<Artifacts>;
   cleanupRejects?: Error;
+  /** Archivos de la instantánea por ruta. */
   objects?: Record<string, string>;
+  /** Manifiesto propio (por defecto, uno por archivo de `objects`). */
+  manifest?: unknown;
 }
 
 function setup(s: Setup = {}) {
   const calls: string[] = [];
   const written = new Map<string, string>();
   const uploaded = new Map<string, Buffer>();
-  const objects = s.objects ?? { [`${INPUT}main.tex`]: '\\documentclass{article}', [`${INPUT}fig/a.png`]: 'PNG' };
+  const objects = s.objects ?? { 'main.tex': '\\documentclass{article}', 'fig/a.png': 'PNG' };
+  // Como lo arma el server: un objeto por id de archivo y un manifiesto con la ruta y el AAD de cada uno.
+  const manifest = s.manifest ?? Object.keys(objects).map((path, i) => ({ path, key: compilationInputKey(ID, `f${i}`), aadKey: `origen-${i}` }));
+  const reads: [string, string | undefined][] = [];
   const workspace: Workspace = {
     prepare: vi.fn(async (id: string) => {
       calls.push('prepare');
@@ -50,8 +55,12 @@ function setup(s: Setup = {}) {
   const deps: ProcessorDeps = {
     workspace,
     storage: {
-      list: async (prefix) => Object.entries(objects).filter(([k]) => k.startsWith(prefix)).map(([key, v]) => ({ key, size: v.length })),
-      getBuffer: async (key) => Buffer.from(objects[key] ?? ''),
+      getBuffer: async (key, aadKey) => {
+        reads.push([key, aadKey]);
+        if (key === compilationManifestKey(ID)) return Buffer.from(JSON.stringify(manifest));
+        const entry = (manifest as { path: string; key: string }[]).find((e) => e.key === key);
+        return Buffer.from(entry ? (objects[entry.path] ?? '') : '');
+      },
       put: async (key, body) => {
         uploaded.set(key, body);
       },
@@ -69,7 +78,7 @@ function setup(s: Setup = {}) {
     runContainer,
     logError,
   };
-  return { calls, written, uploaded, workspace, deps, runContainer, logError, processor: createCompileProcessor(deps) };
+  return { calls, written, uploaded, reads, workspace, deps, runContainer, logError, processor: createCompileProcessor(deps) };
 }
 
 describe('processor', () => {
@@ -100,6 +109,11 @@ describe('processor', () => {
     });
     expect(h.calls).toEqual(['prepare', 'run', 'collect', 'cleanup']);
     expect([...h.written.keys()].sort()).toEqual(['fig/a.png', 'main.tex']);
+    // Cada archivo se abre con el AAD de su objeto de origen, que dice el manifiesto.
+    expect(h.reads.slice(1)).toEqual([
+      [compilationInputKey(ID, 'f0'), 'origen-0'],
+      [compilationInputKey(ID, 'f1'), 'origen-1'],
+    ]);
     expect([...h.uploaded.keys()].sort()).toEqual(
       [compilationArtifactKey(ID, 'log'), compilationArtifactKey(ID, 'pdf'), compilationArtifactKey(ID, 'synctex')].sort(),
     );
@@ -108,7 +122,17 @@ describe('processor', () => {
   });
 
   it('una instantánea que supera los topes falla sin compilar', async () => {
-    const h = setup({ objects: { [`${INPUT}main.tex`]: 'x'.repeat(1001) } });
+    const h = setup({ objects: { 'main.tex': 'x'.repeat(1001) } });
+    await expect(h.processor({ id: ID, data: GOOD })).rejects.toThrow(InvalidJobError);
+    expect(h.runContainer).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, unknown]>([
+    ['no es una lista', { path: 'main.tex' }],
+    ['objeto de otra compilación', [{ path: 'main.tex', key: 'projects/x/files/y', aadKey: 'projects/x/files/y' }]],
+    ['sin aadKey', [{ path: 'main.tex', key: compilationInputKey(ID, 'f0') }]],
+  ])('un manifiesto inválido (%s) falla sin compilar', async (_name, manifest) => {
+    const h = setup({ manifest });
     await expect(h.processor({ id: ID, data: GOOD })).rejects.toThrow(InvalidJobError);
     expect(h.runContainer).not.toHaveBeenCalled();
   });
