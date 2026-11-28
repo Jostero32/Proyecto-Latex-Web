@@ -28,6 +28,14 @@ momento (CLAUDE.md, "Forma de trabajo"). Ordenado por prioridad dentro de cada s
 | baja | proyectos | **Topes con carreras:** dos subidas simultáneas al mismo proyecto pueden pasar juntas el tope de bytes o de archivos (se calcula antes de escribir, sin bloqueo). |
 | baja | proyectos | **Objetos huérfanos en MinIO** si falla la base después de subir un binario (orden deliberado: nunca filas sin objeto). Falta un barrido. |
 | baja | auth | El rate limit guarda claves con el prefijo `latexweb-ratelimit-undefinedundefined-…` (cosmético, del plugin con `app.rateLimit()`). |
+| media | cifrado | **Login y registro entregan K_tx solo con TLS**, que termina en Nginx Proxy Manager: quien controle el proxy ve esa respuesta. Opción: un intercambio de claves (ECDH hecho a mano) en el login. |
+| media | cifrado | **`users.email` y `users.name` en claro** (el email es la clave del login y la del rate limit en Redis). Opción: el mismo índice ciego con AES-CMAC que `files.path_key`. |
+| media | cifrado | **Mensajes grandes en memoria:** se cifra el mensaje entero; exportar un proyecto de 200 MB usa ~600 MB en el server y 50 MB bloquean el hilo del navegador ~1,5 s. Opción: fragmentos de 64 KB en streaming y cifrar en un Web Worker. |
+| baja | cifrado | **Metadatos en claro:** método, ruta (también `/api/share/<token>`, que queda en los logs del proxy), estado, tamaños e ids; la ruta va autenticada como AAD. Opción: mandar el token del enlace dentro del sobre. |
+| baja | cifrado | **Tablas indexadas con secretos** (S-box, tablas T, GHASH): canales de caché en teoría; JavaScript no garantiza tiempo constante. La comparación de etiquetas sí lo es. |
+| baja | cifrado | **Rollback:** GCM no impide reponer un sellado viejo de la misma fila u objeto (mismo AAD). |
+| baja | cifrado | La clave del índice ciego (`AT_REST_INDEX_KEY`) no rota: rotarla exige recalcular todos los `path_key`. |
+| baja | cifrado | Swagger UI "Try it out" solo funciona en login y registro: el resto exige el canal cifrado. |
 
 ## Fuera de alcance (pendiente de spec)
 - **proyectos:** renombrar o mover una carpeta entera en una sola operación (hoy, un PATCH por archivo);

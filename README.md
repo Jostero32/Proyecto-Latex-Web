@@ -28,6 +28,11 @@ flowchart LR
   contenedor de TeX Live sin red y con límites, y sube el PDF, el log y el SyncTeX.
 - **Permisos:** toda acción sobre un proyecto, también en el WebSocket, pasa por la misma verificación de
   acceso.
+- **Cifrado propio** ([`docs/specs/cifrado.md`](docs/specs/cifrado.md)): AES-256-GCM implementado a mano en
+  `shared/src/crypto/`, sin librerías de cifrado. Login y registro entregan una clave de sesión (K_tx) y
+  todo lo demás viaja sellado con ella: cada petición y respuesta de `/api` (con anti-replay) y cada trama
+  del WebSocket. En reposo, el nombre y las rutas de los proyectos, el texto, los binarios, los PDF y los
+  jobs se guardan cifrados con una clave versionada que se puede rotar.
 
 ## Requisitos
 - Docker (Docker Desktop o Engine 28 o posterior).
@@ -35,7 +40,7 @@ flowchart LR
 
 ## Levantar todo con Docker
 ```sh
-cp .env.example .env        # opcional: todo tiene valores por defecto
+cp .env.example .env        # y generar las claves AT_REST_* (ver el comentario en el archivo)
 docker compose up -d --build
 ```
 La primera vez tarda: construye la imagen de TeX Live completa (~5 GB). Después:
@@ -86,6 +91,19 @@ Las correcciones y la configuración de HSTS de Nginx Proxy Manager están docum
 | `pnpm test:compile` | Compilaciones reales con Docker y TeX Live (lentas) |
 | `pnpm lint` / `pnpm typecheck` | ESLint y TypeScript |
 | `pnpm db:generate` | Genera la migración después de cambiar `server/src/schema.ts` |
+| `pnpm crypto:demo` | Demostración de AES-256-GCM, CMAC, la fuerza bruta de DES y OTP |
+| `pnpm crypto:rotate` | Vuelve a cifrar Postgres y MinIO con la versión actual de la clave de reposo |
+
+### Rotar la clave de reposo
+1. Generar una clave nueva y agregarla: `AT_REST_KEYS=1:<vieja>,2:<nueva>`, `AT_REST_KEY_VERSION=2`.
+2. Reiniciar server y compiler (`docker compose up -d server compiler`): lo nuevo ya se cifra con la 2.
+3. `pnpm crypto:rotate` (con `DATABASE_URL` y `S3_ENDPOINT` del despliegue): informa cuántas filas y
+   objetos hay por versión antes y después.
+4. Con la versión 1 en 0, quitarla (`AT_REST_KEYS=2:<nueva>`) y reiniciar.
+
+Las claves no se guardan en el repositorio y necesitan respaldo: sin ellas los datos no se recuperan.
+Al actualizar desde una versión sin cifrado, el server cifra solo los datos existentes al arrancar, y
+todos tienen que volver a iniciar sesión una vez.
 
 ## Estructura
 Monorepo con pnpm workspaces: las apps comparten los contratos de la API y la validación de rutas

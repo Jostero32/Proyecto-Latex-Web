@@ -1,5 +1,6 @@
 // Configuración de server. Único lugar donde se lee process.env (ver CLAUDE.md).
-import { envPositiveInteger, type Env } from '@latexweb/shared';
+import { envKey, envKeyRing, envPositiveInteger, type Env } from '@latexweb/shared';
+import type { AtRestKeys } from './at-rest';
 import type { CompileConfig } from './features/compile/service';
 import type { ProjectLimits } from './features/files/service';
 import { DEFAULT_ALLOWED_HOSTS, DEFAULT_ALLOWED_ORIGINS, type RequestGuardOptions } from './http';
@@ -23,6 +24,11 @@ export interface ServerConfig {
   compile: CompileConfig;
   /** Swagger UI en /api/docs (API_DOCS=false lo apaga). */
   apiDocs: boolean;
+  /**
+   * Claves de reposo versionadas (AT_REST_KEYS, AT_REST_KEY_VERSION) y la del índice ciego de las rutas
+   * (AT_REST_INDEX_KEY). Ver docs/specs/cifrado.md.
+   */
+  atRest: AtRestKeys;
 }
 
 const MB = 1024 * 1024;
@@ -60,6 +66,7 @@ export function loadConfig(env: Env = process.env): ServerConfig {
       ttlSeconds: envPositiveInteger(env, 'COMPILE_TTL_SECONDS', 24 * 60 * 60),
     },
     apiDocs: env.API_DOCS !== 'false',
+    atRest: { ring: envKeyRing(env), indexKey: envKey(env, 'AT_REST_INDEX_KEY') },
   };
 }
 

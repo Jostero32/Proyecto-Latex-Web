@@ -2,8 +2,10 @@
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import rateLimit, { normalizeIP } from '@fastify/rate-limit';
 import type { Redis } from 'ioredis';
-import { sendError } from '../../http';
-import { errors, wrap } from '../../openapi';
+import { bytesToBase64Url, type SessionResponse } from '@latexweb/shared';
+import { PLAIN_CHANNEL, type ReplayGuard } from '../../channel';
+import { ApiError, sendError } from '../../http';
+import { errors, ref, wrap } from '../../openapi';
 import { createRequireUser, SESSION_COOKIE } from './guard';
 import { AuthError, type AuthService, type SessionResult } from './service';
 
@@ -12,6 +14,8 @@ export interface AuthDeps {
   cookieSecure: boolean;
   /** Almacén del rate limit; sin esto, en memoria (tests). */
   redis?: Redis | undefined;
+  /** Anti-replay del canal cifrado (Redis). */
+  replay: ReplayGuard;
 }
 
 const RATE_LIMIT = { max: 10, timeWindow: 15 * 60 * 1000 };
@@ -25,6 +29,16 @@ const credentials = (withName: boolean) => ({
   },
 });
 const noSession = { security: [] as never[] };
+/** Login y registro: usuario, clave de sesión K_tx y hora del server (docs/specs/cifrado.md). */
+const sessionResponse = {
+  type: 'object',
+  properties: {
+    user: ref('User'),
+    txKey: { type: 'string', description: 'Clave de sesión K_tx (32 bytes, base64url) para el canal cifrado' },
+    serverTime: { type: 'string', format: 'date-time' },
+  },
+  required: ['user', 'txKey', 'serverTime'],
+};
 const AUTH_BODY_LIMIT = 4096;
 
 const ERROR_STATUS: Record<AuthError['code'], number> = {
@@ -70,6 +84,8 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
 
   app.setErrorHandler<FastifyError>((error, request, reply) => {
     if (error instanceof AuthError) return sendError(reply, ERROR_STATUS[error.code], error.code, error.message);
+    // Los rechazos del canal cifrado (sin sesión, sello inválido, repetida).
+    if (error instanceof ApiError) return sendError(reply.headers(error.headers), error.statusCode, error.code, error.message);
     const status = typeof error.statusCode === 'number' ? error.statusCode : 500;
     if (status === 429) return sendError(reply, 429, 'rate_limited', error.message);
     if (status >= 500) {
@@ -88,6 +104,12 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
       expires: session.expiresAt,
     });
 
+  const sessionBody = (session: SessionResult): SessionResponse => ({
+    user: session.user,
+    txKey: bytesToBase64Url(session.txKey),
+    serverTime: new Date().toISOString(),
+  });
+
   /** Al iniciar sesión se descarta la anterior (contra la fijación de sesión). */
   const dropCurrentSession = async (request: FastifyRequest) => {
     const current = request.cookies[SESSION_COOKIE];
@@ -95,26 +117,29 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
   };
 
   // bodyLimit: un email y una contraseña de hasta 256 caracteres entran de sobra en 4 KB.
+  // Login y registro son las únicas rutas sin el canal cifrado: entregan K_tx (solo TLS).
   app.post('/auth/register', {
     preHandler: limitAuth,
     bodyLimit: AUTH_BODY_LIMIT,
-    schema: { tags: ['auth'], summary: 'Crear una cuenta e iniciar sesión', ...noSession, body: credentials(true), response: { 201: wrap('user', 'User'), ...errors } },
+    config: PLAIN_CHANNEL,
+    schema: { tags: ['auth'], summary: 'Crear una cuenta e iniciar sesión', ...noSession, body: credentials(true), response: { 201: sessionResponse, ...errors } },
   }, async (request, reply) => {
     const body = objectBody(request);
     await dropCurrentSession(request);
     const session = await service.register({ email: body.email, password: body.password, name: body.name });
-    return setSession(reply, session).code(201).send({ user: session.user });
+    return setSession(reply, session).code(201).send(sessionBody(session));
   });
 
   app.post('/auth/login', {
     preHandler: limitAuth,
     bodyLimit: AUTH_BODY_LIMIT,
-    schema: { tags: ['auth'], summary: 'Iniciar sesión (deja la cookie sid)', ...noSession, body: credentials(false), response: { 200: wrap('user', 'User'), ...errors } },
+    config: PLAIN_CHANNEL,
+    schema: { tags: ['auth'], summary: 'Iniciar sesión (deja la cookie sid)', ...noSession, body: credentials(false), response: { 200: sessionResponse, ...errors } },
   }, async (request, reply) => {
     const body = objectBody(request);
     await dropCurrentSession(request);
     const session = await service.login({ email: body.email, password: body.password });
-    return setSession(reply, session).send({ user: session.user });
+    return setSession(reply, session).send(sessionBody(session));
   });
 
   app.post('/auth/logout', { schema: { tags: ['auth'], summary: 'Cerrar la sesión', response: { 204: { type: 'null', description: 'Sin contenido' } } } }, async (request, reply) => {

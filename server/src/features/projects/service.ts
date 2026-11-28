@@ -1,4 +1,5 @@
-// Proyectos: permisos (assertProjectAccess), crear, importar, listar, cambiar, borrar y exportar.
+// Proyectos: permisos (assertProjectAccess), crear, importar, listar, cambiar, borrar y exportar. El
+// nombre, el principal y las rutas van cifrados en la base (server/src/at-rest.ts).
 import { randomUUID } from 'node:crypto';
 import type { Readable } from 'node:stream';
 import {
@@ -15,6 +16,7 @@ import {
   type UpdateProjectRequest,
 } from '@latexweb/shared';
 import { and, desc, eq, sql } from 'drizzle-orm';
+import { byPath, openFile, openProject, pathIndex, sealDocState, sealPath, sealProjectFields } from '../../at-rest';
 import type { Db } from '../../db';
 import { ApiError } from '../../http';
 import { documents, files, projectMembers, projects, type Project } from '../../schema';
@@ -50,7 +52,7 @@ export async function assertProjectAccess(db: Db, userId: string, projectId: str
     : [];
   if (!row) throw new ApiError(404, 'not_found', 'El proyecto no existe');
   if (!roleAllows(row.role, action)) throw new ApiError(403, 'forbidden', 'Tu rol en el proyecto no permite esta acción');
-  return row;
+  return { project: openProject(db.atRest, row.project), role: row.role };
 }
 
 export function toSummary(project: Project, role: ProjectRole): ProjectSummary {
@@ -118,7 +120,7 @@ export function createProjectsService({ db, storage, docs, limits }: ProjectsDep
         .innerJoin(projectMembers, eq(projectMembers.projectId, projects.id))
         .where(eq(projectMembers.userId, userId))
         .orderBy(desc(projects.updatedAt));
-      return rows.map((r) => toSummary(r.project, r.role));
+      return rows.map((r) => toSummary(openProject(db.atRest, r.project), r.role));
     },
 
     create(userId, name) {
@@ -138,19 +140,26 @@ export function createProjectsService({ db, storage, docs, limits }: ProjectsDep
       const project = await db.transaction(async (tx) => {
         const [created] = await tx
           .insert(projects)
-          .values({ id: projectId, name, mainFile: main?.path ?? DEFAULT_MAIN_FILE, engine })
+          .values({ id: projectId, ...sealProjectFields(db.atRest, projectId, { name, mainFile: main?.path ?? DEFAULT_MAIN_FILE }), engine })
           .returning();
         await tx.insert(projectMembers).values({ projectId, userId, role: 'owner' });
         if (prepared.length > 0) {
           await tx.insert(files).values(
-            prepared.map((f) => ({ id: f.id, projectId, path: f.path, pathKey: f.pathKey, kind: f.kind, size: f.size })),
+            prepared.map((f) => ({
+              id: f.id,
+              projectId,
+              ...sealPath(db.atRest, f.id, f.path),
+              pathKey: pathIndex(db.atRest, projectId, f.path),
+              kind: f.kind,
+              size: f.size,
+            })),
           );
         }
-        await tx.insert(documents).values({ projectId, state: initialDocState(texts) });
+        await tx.insert(documents).values({ projectId, ...sealDocState(db.atRest, projectId, initialDocState(texts)) });
         return created;
       });
       if (!project) throw new Error('no se creó el proyecto');
-      return toSummary(project, 'owner');
+      return toSummary(openProject(db.atRest, project), 'owner');
     },
 
     async update({ project, role }, patch) {
@@ -167,22 +176,30 @@ export function createProjectsService({ db, storage, docs, limits }: ProjectsDep
       }
       if (patch.mainFile !== undefined) {
         const mainFile = String(patch.mainFile);
-        const [file] = await db
-          .select({ kind: files.kind })
+        // Por el índice ciego (no distingue mayúsculas); la ruta descifrada tiene que coincidir exacta.
+        const [row] = await db
+          .select()
           .from(files)
-          .where(and(eq(files.projectId, project.id), eq(files.path, mainFile)));
-        if (!file || file.kind !== 'text' || !isValidMainFile(mainFile)) {
+          .where(and(eq(files.projectId, project.id), eq(files.pathKey, pathIndex(db.atRest, project.id, mainFile))));
+        const file = row ? openFile(db.atRest, row) : undefined;
+        if (!file || file.path !== mainFile || file.kind !== 'text' || !isValidMainFile(mainFile)) {
           throw new ApiError(400, 'invalid_main_file', 'El documento principal tiene que ser un .tex del proyecto, con un nombre sin espacios');
         }
         changes.mainFile = mainFile;
       }
+      // Nombre y principal se vuelven a cifrar juntos: una versión de la clave por fila.
+      const { name: newName, mainFile: newMain, ...plain } = changes;
+      const sealed =
+        newName !== undefined || newMain !== undefined
+          ? sealProjectFields(db.atRest, project.id, { name: newName ?? project.name, mainFile: newMain ?? project.mainFile })
+          : {};
       const [updated] = await db
         .update(projects)
-        .set({ ...changes, updatedAt: sql`now()` })
+        .set({ ...plain, ...sealed, updatedAt: sql`now()` })
         .where(eq(projects.id, project.id))
         .returning();
       docs.notify(project.id, 'project-changed');
-      return toSummary(updated ?? project, role);
+      return toSummary(updated ? openProject(db.atRest, updated) : project, role);
     },
 
     async remove(projectId) {
@@ -193,7 +210,7 @@ export function createProjectsService({ db, storage, docs, limits }: ProjectsDep
     },
 
     async exportZip(projectId) {
-      const rows = await db.select().from(files).where(eq(files.projectId, projectId)).orderBy(files.path);
+      const rows = (await db.select().from(files).where(eq(files.projectId, projectId))).map((row) => openFile(db.atRest, row)).sort(byPath);
       const texts = await docs.read(projectId, (map) => new Map(rows.map((r) => [r.id, map.get(r.id)?.toString() ?? ''])));
       const items: ZipItem[] = rows.map((row) => ({
         path: row.path,

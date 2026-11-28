@@ -1,5 +1,7 @@
 // Tipos y constantes de la compilación compartidos entre server, compiler y web.
 // TS puro: no usar APIs de Node aquí (web también importa este paquete).
+import { openVersioned, sealVersioned, type KeyRing } from './at-rest';
+import { base64ToBytes, bytesToBase64Url, fromUtf8, utf8 } from './crypto/cipher';
 
 export const ENGINES = ['pdflatex', 'xelatex', 'lualatex'] as const;
 export type Engine = (typeof ENGINES)[number];
@@ -92,4 +94,56 @@ export type CompilationErrorCode =
 
 export function isEngine(value: unknown): value is Engine {
   return typeof value === 'string' && (ENGINES as readonly string[]).includes(value);
+}
+
+// --- Instantánea y jobs cifrados (docs/specs/cifrado.md, "Cifrado en reposo") ----------------------
+// Los archivos de la instantánea van por id (la ruta no aparece en las claves del bucket) y un manifiesto
+// sellado dice la ruta de cada uno. Un binario se copia del proyecto sin pasar por el server, así que
+// conserva el AAD de su objeto de origen (`aadKey`). El payload y el resultado del job van sellados en
+// Redis: los diagnósticos traen fragmentos del documento.
+
+export const compilationManifestKey = (id: string) => `${COMPILATIONS_PREFIX}${id}/manifest`;
+export const compilationInputKey = (id: string, fileId: string) => `${compilationInputPrefix(id)}${fileId}`;
+
+export interface SnapshotEntry {
+  /** Ruta en el proyecto. */
+  path: string;
+  /** Clave del objeto de la instantánea. */
+  key: string;
+  /** Clave de origen del objeto: su AAD (la del archivo del proyecto, si es una copia). */
+  aadKey: string;
+}
+
+/** Lo que va en Redis: el id en claro (BullMQ lo usa) y lo demás sellado. */
+export interface SealedCompileJob {
+  compilationId: string;
+  sealed: string;
+}
+export interface SealedCompileResult {
+  sealed: string;
+}
+
+const jobAad = (id: string, part: 'data' | 'result') => ['job', id, part];
+
+export function sealJobData(ring: KeyRing, data: CompileJobData): SealedCompileJob {
+  const { compilationId, ...rest } = data;
+  return { compilationId, sealed: bytesToBase64Url(sealVersioned(ring, jobAad(compilationId, 'data'), utf8(JSON.stringify(rest)))) };
+}
+
+/** El payload descifrado, sin validar (lo valida quien lo usa). Lanza si no es auténtico. */
+export function openJobData(ring: KeyRing, raw: unknown): Record<string, unknown> {
+  const job = raw as Partial<SealedCompileJob> | null;
+  if (typeof job?.compilationId !== 'string' || typeof job.sealed !== 'string') throw new Error('job sin sellar');
+  const fields = JSON.parse(fromUtf8(openVersioned(ring, jobAad(job.compilationId, 'data'), base64ToBytes(job.sealed)))) as Record<string, unknown>;
+  return { ...fields, compilationId: job.compilationId };
+}
+
+export function sealJobResult(ring: KeyRing, id: string, result: CompileJobResult): SealedCompileResult {
+  return { sealed: bytesToBase64Url(sealVersioned(ring, jobAad(id, 'result'), utf8(JSON.stringify(result)))) };
+}
+
+export function openJobResult(ring: KeyRing, id: string, raw: unknown): CompileJobResult {
+  const result = raw as Partial<SealedCompileResult> | null;
+  if (typeof result?.sealed !== 'string') throw new Error('resultado sin sellar');
+  return JSON.parse(fromUtf8(openVersioned(ring, jobAad(id, 'result'), base64ToBytes(result.sealed)))) as CompileJobResult;
 }

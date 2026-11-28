@@ -1,9 +1,10 @@
 // /api/projects: listar, crear, importar zip, ver, cambiar, borrar y exportar zip.
 import type { FastifyInstance } from 'fastify';
 import { ENGINES, type CreateProjectRequest, type UpdateProjectRequest } from '@latexweb/shared';
+import { readForm } from '../../channel';
 import type { Db } from '../../db';
 import { ApiError, contentDisposition } from '../../http';
-import { binary, empty, errors, idParams, multipart, skipValidation, wrap, wrapList } from '../../openapi';
+import { binary, empty, errors, FORM_FIELD_MAX_BYTES, FORM_MAX_FIELDS, idParams, sealedForm, skipValidation, UPLOAD_SLACK_BYTES, wrap, wrapList } from '../../openapi';
 import { currentUserId } from '../auth/guard';
 import type { ProjectLimits } from '../files/service';
 import { assertProjectAccess, toSummary, type ProjectsService } from './service';
@@ -53,22 +54,19 @@ export async function projectsRoutes(app: FastifyInstance, { db, projects, limit
         description:
           'Detecta el documento principal y el motor. Se ignoran `__MACOSX/`, los ocultos y `latexmkrc`; si todo está ' +
           'en una carpeta, se quita. Se rechazan rutas inválidas, symlinks y zips que superan los topes.',
-        ...multipart(
+        ...sealedForm(
           { file: { type: 'string', format: 'binary', description: 'El zip' }, name: { type: 'string', description: 'Nombre; por defecto, el del zip' } },
           'Zip y nombre opcional',
         ),
         response: { 201: wrap('project', 'Project'), ...errors },
       },
       validatorCompiler: skipValidation,
+      bodyLimit: limits.maxBytes + UPLOAD_SLACK_BYTES,
     },
     async (request, reply) => {
-      if (!request.isMultipart()) throw new ApiError(400, 'invalid_request', 'Se espera multipart/form-data con un zip');
-      let name: unknown;
-      let zip: { filename: string; data: Buffer } | undefined;
-      for await (const part of request.parts({ limits: { fileSize: limits.maxBytes, files: 1 } })) {
-        if (part.type === 'file') zip = { filename: part.filename, data: await part.toBuffer() };
-        else if (part.fieldname === 'name') name = part.value;
-      }
+      const form = readForm(request, { maxFiles: 1, fileMaxBytes: limits.maxBytes, maxFields: FORM_MAX_FIELDS, fieldMaxBytes: FORM_FIELD_MAX_BYTES });
+      const name: unknown = form.fields.get('name');
+      const zip = form.files[0];
       if (!zip) throw new ApiError(400, 'invalid_request', 'Falta el zip');
       const incoming = await readZip(zip.data, limits);
       const fallbackName = zip.filename.split('/').pop()?.replace(/\.zip$/i, '') || 'Proyecto importado';

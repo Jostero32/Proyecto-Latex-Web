@@ -6,7 +6,7 @@ import type { ProjectFile } from '@latexweb/shared';
 import { IconButton } from '../../components/Button';
 import { Icon } from '../../components/Icon';
 import { Menu, type MenuItem } from '../../components/Menu';
-import { download } from '../../lib/api';
+import { download, useObjectUrl } from '../../lib/api';
 import { formatBytes, MOD_KEY } from '../../lib/format';
 import { fileIcon, isImage, type FileNode, type TreeNode } from './tree';
 
@@ -229,7 +229,7 @@ function FileItem({ node, level, active, main, canEdit, url, onOpen, onRename, o
       {preview && (
         <div style={preview} className="pointer-events-none fixed z-30 flex w-[232px] flex-col gap-2 rounded-[10px] border border-border bg-surface p-2 shadow-pop">
           <div className="flex h-[140px] items-center justify-center overflow-hidden rounded-md border border-border bg-white">
-            <img src={url} alt="" className="max-h-full max-w-full object-contain" />
+            <ImagePreview url={url} />
           </div>
           <div className="flex justify-between gap-2 px-1 pb-0.5 text-[12.5px]">
             <span className="truncate font-semibold">{node.name}</span>
@@ -239,4 +239,10 @@ function FileItem({ node, level, active, main, canEdit, url, onOpen, onRename, o
       )}
     </li>
   );
+}
+
+/** Vista previa de una imagen del proyecto: llega cifrada y se muestra desde un blob: local. */
+function ImagePreview({ url }: { url: string }) {
+  const href = useObjectUrl(url);
+  return href ? <img src={href} alt="" className="max-h-full max-w-full object-contain" /> : <span className="size-6 animate-pulse rounded-full bg-surface-2" />;
 }

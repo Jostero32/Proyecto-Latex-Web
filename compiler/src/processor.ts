@@ -1,6 +1,7 @@
 // Processor de la cola `compile`: baja la instantánea del proyecto de MinIO, compila en Docker (sin
 // red, sin shell-escape, con límites), sube los artefactos y devuelve el resultado con los
-// diagnósticos del log.
+// diagnósticos del log. La instantánea se lee del manifiesto cifrado (ruta y clave de cada archivo);
+// el storage descifra y cifra (docs/specs/cifrado.md).
 //
 // Un error de LaTeX (o un timeout) es un RESULTADO: el job termina en `completed` con su outcome.
 // Solo se lanza una excepción ante fallos de infraestructura o un payload inválido, y el job queda
@@ -8,12 +9,14 @@
 import {
   compilationArtifactKey,
   compilationInputPrefix,
+  compilationManifestKey,
   isCompilationId,
   isEngine,
   isValidMainFile,
   type CompileJobData,
   type CompileJobResult,
   type PdfMissingReason,
+  type SnapshotEntry,
 } from '@latexweb/shared';
 import {
   buildDockerRunArgs,
@@ -30,7 +33,7 @@ import type { Workspace } from './workspace';
 
 export interface ProcessorDeps {
   workspace: Workspace;
-  storage: Pick<Storage, 'list' | 'getBuffer' | 'put'>;
+  storage: Pick<Storage, 'getBuffer' | 'put'>;
   containerUser: Readonly<ContainerUser>;
   image: string;
   timeoutSeconds: number;
@@ -74,14 +77,16 @@ export function createCompileProcessor(deps: ProcessorDeps): (job: CompileJob) =
   const logError = deps.logError ?? ((message: string) => console.error(message));
 
   async function download(id: string): Promise<void> {
-    const prefix = compilationInputPrefix(id);
-    const objects = await deps.storage.list(prefix);
-    const total = objects.reduce((sum, o) => sum + o.size, 0);
-    if (objects.length > deps.maxInputFiles || total > deps.maxInputBytes) {
-      throw new InvalidJobError(`la instantánea supera los topes (${objects.length} archivos, ${total} bytes)`);
+    const manifest = parseManifest(id, await deps.storage.getBuffer(compilationManifestKey(id)));
+    if (manifest.length > deps.maxInputFiles) {
+      throw new InvalidJobError(`la instantánea supera los topes (${manifest.length} archivos)`);
     }
-    for (const object of objects) {
-      await deps.workspace.writeInput(id, object.key.slice(prefix.length), await deps.storage.getBuffer(object.key));
+    let total = 0;
+    for (const entry of manifest) {
+      const data = await deps.storage.getBuffer(entry.key, entry.aadKey);
+      total += data.length;
+      if (total > deps.maxInputBytes) throw new InvalidJobError(`la instantánea supera los topes (más de ${deps.maxInputBytes} bytes)`);
+      await deps.workspace.writeInput(id, entry.path, data);
     }
   }
 
@@ -132,9 +137,9 @@ export function createCompileProcessor(deps: ProcessorDeps): (job: CompileJob) =
         throw new InfrastructureError(classification.reason);
       }
 
-      if (artifacts.pdf) await deps.storage.put(compilationArtifactKey(id, 'pdf'), artifacts.pdf, 'application/pdf');
-      if (artifacts.log) await deps.storage.put(compilationArtifactKey(id, 'log'), artifacts.log, 'text/plain; charset=utf-8');
-      if (artifacts.synctex) await deps.storage.put(compilationArtifactKey(id, 'synctex'), artifacts.synctex, 'application/gzip');
+      if (artifacts.pdf) await deps.storage.put(compilationArtifactKey(id, 'pdf'), artifacts.pdf);
+      if (artifacts.log) await deps.storage.put(compilationArtifactKey(id, 'log'), artifacts.log);
+      if (artifacts.synctex) await deps.storage.put(compilationArtifactKey(id, 'synctex'), artifacts.synctex);
 
       const pdfMissingReason: PdfMissingReason | null = artifacts.pdf
         ? null
@@ -162,6 +167,28 @@ export function createCompileProcessor(deps: ProcessorDeps): (job: CompileJob) =
       });
     }
   };
+}
+
+/**
+ * Valida el manifiesto de la instantánea. Ya viene autenticado (sellado por el server); igual se exige que
+ * cada objeto sea de esta compilación. Las rutas las valida `writeInput` como cualquier ruta de proyecto.
+ */
+export function parseManifest(id: string, raw: Buffer): SnapshotEntry[] {
+  let entries: unknown;
+  try {
+    entries = JSON.parse(raw.toString('utf8'));
+  } catch {
+    throw new InvalidJobError('manifiesto ilegible');
+  }
+  if (!Array.isArray(entries)) throw new InvalidJobError('manifiesto inválido');
+  const prefix = compilationInputPrefix(id);
+  return entries.map((entry: unknown) => {
+    const { path, key, aadKey } = (entry ?? {}) as Record<string, unknown>;
+    if (typeof path !== 'string' || typeof key !== 'string' || typeof aadKey !== 'string' || !key.startsWith(prefix)) {
+      throw new InvalidJobError('entrada del manifiesto inválida');
+    }
+    return { path, key, aadKey };
+  });
 }
 
 /** Valida el payload del job con los mismos criterios que la API. */

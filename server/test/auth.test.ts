@@ -1,13 +1,14 @@
-// Auth de punta a punta (Fastify inject) contra Postgres real: registro, login, sesiones, CSRF y
-// rate limit (en memoria). Ver docs/specs/auth.md.
+// Auth de punta a punta (Fastify inject) contra Postgres real: registro, login, sesiones con su clave
+// K_tx, vencimientos, CSRF y rate limit (en memoria). Ver docs/specs/auth.md y docs/specs/cifrado.md.
+import { base64ToBytes, bytesToHex, openAtRest } from '@latexweb/shared';
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app';
 import { closeDb } from '../src/db';
-import { createAuthService, hashToken } from '../src/features/auth/service';
+import { hashToken, txKeyAad } from '../src/features/auth/service';
 import { hashPassword, verifyPassword } from '../src/features/auth/passwords';
 import { sessions, users } from '../src/schema';
-import { ORIGIN, resetDb, testDb } from './helpers';
+import { ORIGIN, resetDb, sealedInject, TEST_AT_REST, testAuthService, testDb, testReplay } from './helpers';
 
 const db = testDb();
 afterAll(() => closeDb(db));
@@ -18,7 +19,7 @@ describe('API /api/auth', () => {
   beforeEach(async () => {
     await resetDb(db);
     // App nueva por test: el rate limit en memoria arranca de cero.
-    app = await buildApp({ auth: { service: createAuthService(db), cookieSecure: false } });
+    app = await buildApp({ auth: { service: testAuthService(db), cookieSecure: false, replay: testReplay() } });
   });
   afterEach(async () => {
     await app.close();
@@ -27,27 +28,34 @@ describe('API /api/auth', () => {
   const sid = (res: LightMyRequestResponse) => res.cookies.find((c) => c.name === 'sid');
   const post = (path: string, payload: unknown, headers: Record<string, string> = { origin: ORIGIN }, cookie?: string) =>
     app.inject({ method: 'POST', url: path, payload: payload as object, headers: { ...headers, ...(cookie ? { cookie: `sid=${cookie}` } : {}) } });
-  const me = (cookie?: string) => app.inject({ method: 'GET', url: '/api/auth/me', headers: cookie ? { cookie: `sid=${cookie}` } : {} });
+  /** La sesión de una respuesta de login o registro: cookie y K_tx. */
+  const session = (res: LightMyRequestResponse) => ({ cookie: `sid=${sid(res)?.value}`, txKey: base64ToBytes(res.json<{ txKey: string }>().txKey) });
+  type Session = ReturnType<typeof session>;
+  const me = (s?: Session) => (s ? sealedInject(app, s, { method: 'GET', url: '/api/auth/me' }) : app.inject({ method: 'GET', url: '/api/auth/me' }));
+  const logout = (s: Session) => sealedInject(app, s, { method: 'POST', url: '/api/auth/logout' });
 
   it('registro → me → logout → me 401 → login → me', async () => {
     const reg = await post('/api/auth/register', { email: 'Ana@Ejemplo.com', password: 'clave-larga-1', name: 'Ana' });
     expect(reg.statusCode).toBe(201);
-    expect(reg.json()).toMatchObject({ user: { email: 'ana@ejemplo.com', name: 'Ana' } });
+    expect(reg.json()).toMatchObject({ user: { email: 'ana@ejemplo.com', name: 'Ana' }, txKey: expect.any(String), serverTime: expect.any(String) });
     const cookie = sid(reg);
     expect(cookie).toMatchObject({ httpOnly: true, sameSite: 'Lax', path: '/' });
     expect(cookie?.secure).toBeFalsy();
+    const ana = session(reg);
+    expect(ana.txKey.length).toBe(32);
 
-    expect((await me(cookie?.value)).json()).toMatchObject({ user: { email: 'ana@ejemplo.com' } });
+    expect((await me(ana)).json()).toMatchObject({ user: { email: 'ana@ejemplo.com' } });
 
-    const out = await post('/api/auth/logout', {}, { origin: ORIGIN }, cookie?.value);
+    const out = await logout(ana);
     expect(out.statusCode).toBe(204);
     expect(await db.$count(sessions)).toBe(0);
-    expect((await me(cookie?.value)).statusCode).toBe(401);
+    expect((await me(ana)).statusCode).toBe(401);
     expect((await me()).json()).toEqual({ error: 'unauthenticated', message: 'Hay que iniciar sesión' });
 
     const login = await post('/api/auth/login', { email: 'ana@ejemplo.com', password: 'clave-larga-1' });
     expect(login.statusCode).toBe(200);
-    expect((await me(sid(login)?.value)).statusCode).toBe(200);
+    expect(session(login).txKey).not.toEqual(ana.txKey);
+    expect((await me(session(login))).statusCode).toBe(200);
   });
 
   it('errores con forma { error, message }: duplicado 409, contraseña débil 400, credenciales 401', async () => {
@@ -63,20 +71,21 @@ describe('API /api/auth', () => {
   });
 
   it('el login rota la sesión: el token anterior deja de valer', async () => {
-    const first = sid(await post('/api/auth/register', { email: 'a@b.cd', password: 'clave-larga-1' }))?.value;
-    const second = sid(await post('/api/auth/login', { email: 'a@b.cd', password: 'clave-larga-1' }, { origin: ORIGIN }, first))?.value;
-    expect(second).not.toBe(first);
+    const first = session(await post('/api/auth/register', { email: 'a@b.cd', password: 'clave-larga-1' }));
+    const second = session(await post('/api/auth/login', { email: 'a@b.cd', password: 'clave-larga-1' }, { origin: ORIGIN }, first.cookie.slice(4)));
+    expect(second.cookie).not.toBe(first.cookie);
     expect((await me(first)).statusCode).toBe(401);
     expect((await me(second)).statusCode).toBe(200);
   });
 
   it('CSRF: un POST con la cookie de sesión y sin Origin, o con Origin ajeno, da 403', async () => {
-    const cookie = sid(await post('/api/auth/register', { email: 'a@b.cd', password: 'clave-larga-1' }))?.value;
+    const reg = await post('/api/auth/register', { email: 'a@b.cd', password: 'clave-larga-1' });
+    const cookie = sid(reg)?.value;
     const noOrigin = await post('/api/auth/logout', {}, {}, cookie);
     expect(noOrigin.statusCode).toBe(403);
     expect(noOrigin.json()).toMatchObject({ error: 'forbidden_origin' });
     expect((await post('/api/auth/logout', {}, { origin: 'http://evil.com' }, cookie)).statusCode).toBe(403);
-    expect((await me(cookie)).statusCode).toBe(200); // la sesión sigue viva
+    expect((await me(session(reg))).statusCode).toBe(200); // la sesión sigue viva
     // Sin cookie (cliente que no es navegador) no aplica.
     expect((await post('/api/auth/login', { email: 'a@b.cd', password: 'clave-larga-1' }, {})).statusCode).toBe(200);
   });
@@ -119,7 +128,10 @@ describe('API /api/auth', () => {
 
 describe('servicio de auth', () => {
   let clock = new Date('2026-01-01T00:00:00Z');
-  const auth = createAuthService(db, { now: () => clock });
+  const auth = testAuthService(db, { now: () => clock });
+  const minutes = (n: number) => {
+    clock = new Date(clock.getTime() + n * 60 * 1000);
+  };
 
   beforeEach(async () => {
     clock = new Date('2026-01-01T00:00:00Z');
@@ -132,19 +144,43 @@ describe('servicio de auth', () => {
     expect(user?.passwordHash.startsWith('$argon2id$')).toBe(true);
     const stored = await db.select().from(sessions);
     expect(stored.map((s) => s.id)).toEqual([hashToken(result.token)]);
+    // K_tx sellada con la clave de reposo y ligada a su fila.
+    const [row] = stored;
+    expect(bytesToHex(row!.txKeyEnc)).not.toContain(bytesToHex(result.txKey));
+    expect(openAtRest(TEST_AT_REST, row!.keyVersion, txKeyAad(row!.id), row!.txKeyEnc)).toEqual(result.txKey);
+    expect(() => openAtRest(TEST_AT_REST, row!.keyVersion, txKeyAad('otra-fila'), row!.txKeyEnc)).toThrow();
     expect(await verifyPassword('no-es-un-hash', 'clave-larga-1')).toBe(false);
     expect(await verifyPassword(await hashPassword('clave-larga-1'), 'clave-larga-1')).toBe(true);
   });
 
-  it('una sesión vencida no vale y se borra; el barrido borra solo las vencidas', async () => {
+  it('vence a los 30 min sin actividad; la actividad la mantiene viva hasta las 12 h', async () => {
     const { token } = await auth.register({ email: 'ana@ejemplo.com', password: 'clave-larga-1' });
-    clock = new Date(clock.getTime() + 20 * 24 * 60 * 60 * 1000);
-    await auth.login({ email: 'ana@ejemplo.com', password: 'clave-larga-1' });
-    clock = new Date(clock.getTime() + 15 * 24 * 60 * 60 * 1000); // la primera venció, la segunda no
+    // Con actividad cada 20 min sigue viva...
+    for (let i = 0; i < 35; i++) {
+      minutes(20);
+      expect(await auth.getSession(token)).not.toBeNull();
+    }
+    // ...hasta el vencimiento absoluto (12 h = 36 × 20 min), que la borra.
+    minutes(20);
+    expect(await auth.getSession(token)).toBeNull();
+    expect(await db.$count(sessions)).toBe(0);
+
+    const idle = await auth.login({ email: 'ana@ejemplo.com', password: 'clave-larga-1' });
+    minutes(29);
+    expect(await auth.getUserBySessionToken(idle.token)).not.toBeNull();
+    minutes(31); // 31 min desde la última actividad
+    expect(await auth.getUserBySessionToken(idle.token)).toBeNull();
+  });
+
+  it('el barrido borra las sesiones inactivas o vencidas, y nada más', async () => {
+    const old = await auth.register({ email: 'ana@ejemplo.com', password: 'clave-larga-1' });
+    minutes(20);
+    const fresh = await auth.login({ email: 'ana@ejemplo.com', password: 'clave-larga-1' });
+    minutes(15); // la primera lleva 35 min inactiva; la segunda, 15
     expect(await auth.sweepExpiredSessions()).toBe(1);
-    expect(await auth.getUserBySessionToken(token)).toBeNull();
-    clock = new Date(clock.getTime() + 30 * 24 * 60 * 60 * 1000);
-    expect(await db.$count(sessions)).toBe(1);
+    expect(await auth.getSession(old.token)).toBeNull();
+    expect(await auth.getSession(fresh.token)).not.toBeNull();
+    minutes(31);
     await auth.sweepExpiredSessions();
     expect(await db.$count(sessions)).toBe(0);
   });

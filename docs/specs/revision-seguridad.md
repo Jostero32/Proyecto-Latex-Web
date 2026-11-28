@@ -25,3 +25,13 @@ Los resultados del escáner deben conservarse completos, sin ocultar ni cambiar 
 No se garantiza ausencia de vulnerabilidades por el color de las banderas. La CSP usa un nonce por
 HTML, sin `unsafe-inline`, `unsafe-hashes` ni `unsafe-eval`. Verificar TLS, HSTS y cookies Secure desde
 Internet. Confiar en la CA de Burp permite inspeccionar HTTPS.
+
+## Cifrado de extremo a extremo (spec `cifrado`)
+El canal (REST y WebSocket) y el reposo (Postgres, MinIO y Redis) van cifrados con AES-256-GCM hecho a
+mano (docs/specs/cifrado.md). Revisión de seguridad de la rama `cifrado` (2026-11-28): sin hallazgos
+críticos ni altos. Se verificó que solo login, registro y health quedan fuera del canal; que
+`request.user` se fija solo después de validar la etiqueta, el id, la ventana de ±60 s y el anti-replay;
+que `assertProjectAccess` sigue en el upgrade y en `onConnect` del WebSocket; que la versión 0 (texto plano
+legado) solo la acepta la migración de datos legados; y que las rutas del manifiesto de compilación se
+validan otra vez en el compiler. Los límites aceptados (login y registro solo con TLS, metadatos en claro,
+tablas no constantes en tiempo) están en la spec, "Riesgos y limitaciones", y en docs/backlog.md.

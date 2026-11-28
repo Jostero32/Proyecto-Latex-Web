@@ -5,6 +5,7 @@ import type { Document, Hocuspocus } from '@hocuspocus/server';
 import { isUuid } from '@latexweb/shared';
 import { and, eq, sql } from 'drizzle-orm';
 import * as Y from 'yjs';
+import { openDocState, sealDocState } from '../../at-rest';
 import type { Db } from '../../db';
 import { documents, files, projects } from '../../schema';
 
@@ -40,8 +41,11 @@ export function replaceText(text: Y.Text, content: string): void {
 
 /** Carga el estado guardado en `document` (onLoadDocument). */
 export async function loadDocument(db: Db, projectId: string, document: Y.Doc): Promise<void> {
-  const [row] = await db.select({ state: documents.state }).from(documents).where(eq(documents.projectId, projectId));
-  if (row) Y.applyUpdate(document, row.state);
+  const [row] = await db
+    .select({ state: documents.state, keyVersion: documents.keyVersion })
+    .from(documents)
+    .where(eq(documents.projectId, projectId));
+  if (row) Y.applyUpdate(document, openDocState(db.atRest, projectId, row.keyVersion, row.state));
 }
 
 /**
@@ -49,13 +53,14 @@ export async function loadDocument(db: Db, projectId: string, document: Y.Doc): 
  * WebSocket, que cuentan para los topes del proyecto.
  */
 export async function storeDocument(db: Db, projectId: string, document: Y.Doc): Promise<void> {
-  const state = Y.encodeStateAsUpdate(document);
+  // Cifrado con la clave de reposo (AAD: documents|state|<proyecto>|versión).
+  const { state, keyVersion } = sealDocState(db.atRest, projectId, Y.encodeStateAsUpdate(document));
   // Si el proyecto se borró mientras el documento estaba abierto, no hay fila que guardar.
   await db.execute(sql`
-    insert into documents (project_id, state, updated_at)
-    select ${projectId}, ${Buffer.from(state)}, now()
+    insert into documents (project_id, state, key_version, updated_at)
+    select ${projectId}, ${Buffer.from(state)}, ${keyVersion}, now()
     where exists (select 1 from projects where id = ${projectId})
-    on conflict (project_id) do update set state = excluded.state, updated_at = now()`);
+    on conflict (project_id) do update set state = excluded.state, key_version = excluded.key_version, updated_at = now()`);
 
   const map = filesMap(document);
   const rows = await db

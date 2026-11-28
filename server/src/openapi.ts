@@ -4,7 +4,7 @@
 import swagger from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
 import type { FastifyInstance, FastifySchema } from 'fastify';
-import { ASSIGNABLE_ROLES, ENGINES, FILE_KINDS, PROJECT_ROLES } from '@latexweb/shared';
+import { ASSIGNABLE_ROLES, ENGINES, FILE_KINDS, PROJECT_ROLES, SEALED_FORM_TYPE } from '@latexweb/shared';
 
 export const DOCS_PATH = '/api/docs';
 
@@ -135,13 +135,19 @@ export const empty = { type: 'null', description: 'Sin contenido' };
 export const binary = (description: string) => ({ description, type: 'string', format: 'binary' });
 
 /**
- * Cuerpo multipart: solo para la documentación. Fastify no lo valida (el multipart se lee en la ruta),
- * así que las rutas que lo usan llevan `validatorCompiler: skipValidation`.
+ * Subida (formulario sellado, docs/specs/cifrado.md): solo para la documentación. Fastify no lo valida
+ * (lo lee `readForm` en la ruta), así que las rutas que lo usan llevan `validatorCompiler: skipValidation`.
  */
-export const multipart = (properties: Record<string, unknown>, description: string): FastifySchema => ({
-  consumes: ['multipart/form-data'],
+export const sealedForm = (properties: Record<string, unknown>, description: string): FastifySchema => ({
+  consumes: [SEALED_FORM_TYPE],
   body: { type: 'object', description, properties },
 });
+/** Campos de texto del formulario además de los archivos (p. ej. el nombre al importar). */
+export const FORM_MAX_FIELDS = 10;
+/** Largo máximo de un campo de texto: rutas de hasta 255 caracteres con margen. */
+export const FORM_FIELD_MAX_BYTES = 1024;
+/** Margen del cuerpo de una subida sobre el tope del proyecto: el encabezado del formulario. */
+export const UPLOAD_SLACK_BYTES = 1024 * 1024;
 export const skipValidation = () => () => true;
 
 /** Registra los esquemas compartidos y, si `docs`, OpenAPI y Swagger UI. Antes de las rutas. */
@@ -156,7 +162,9 @@ export async function registerOpenApi(app: FastifyInstance, docs: boolean): Prom
         version: '1.0.0',
         description:
           'API del editor LaTeX colaborativo. La sesión es una cookie httpOnly (`sid`) que dan registro e inicio de ' +
-          'sesión. Las peticiones que modifican estado desde un navegador tienen que traer un Origin permitido. ' +
+          'sesión, junto con la clave de sesión K_tx. Salvo login y registro, todas las peticiones y respuestas ' +
+          'viajan cifradas con AES-256-GCM y K_tx (docs/specs/cifrado.md): "Try it out" solo sirve para esas dos. ' +
+          'Las peticiones que modifican estado desde un navegador tienen que traer un Origin permitido. ' +
           'La edición en vivo va por WebSocket en `/collab` (Hocuspocus/Yjs, documento `project:<id>`).',
       },
       components: { securitySchemes: { session: { type: 'apiKey', in: 'cookie', name: 'sid' } } },

@@ -7,9 +7,15 @@
 // Seguridad, en orden: Host y Origin (como la API), la cookie de sesión antes de aceptar el upgrade,
 // y en `onConnect` el permiso sobre el proyecto del documento (`project:<id>`): un lector queda en
 // solo lectura. Un documento no puede crecer más de `docMaxBytes`.
+//
+// Cifrado (docs/specs/cifrado.md, "Canal WebSocket"): encima del protocolo de Hocuspocus, sin tocarlo.
+// Al abrir, el server manda un saludo sellado con K_tx y un id de conexión nuevo; después cada trama,
+// en los dos sentidos, va sellada con ese id y la dirección en el AAD y un seq creciente. Una trama
+// inválida, copiada de otra conexión o repetida cierra la conexión sin llegar a Hocuspocus.
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { Hocuspocus, type Document, type WebSocketLike } from '@hocuspocus/server';
+import { FrameOpener, FrameSealer, newConnectionId, sealHello } from '@latexweb/shared';
 import crossws from 'crossws/adapters/node';
 import type { FastifyInstance } from 'fastify';
 import * as Y from 'yjs';
@@ -31,8 +37,16 @@ export const COLLAB_MAX_MESSAGE_BYTES = 2 * 1024 * 1024;
 
 /** Código de cierre de la conexión a un documento que supera el tope. */
 export const DOC_TOO_LARGE_CODE = 4413;
+/** Código de cierre de una trama que no es auténtica, de otra conexión o repetida. */
+export const INVALID_FRAME_CODE = 4400;
 
 type ClientConnection = ReturnType<Hocuspocus['handleConnection']>;
+
+/** Una conexión abierta: la de Hocuspocus y el abridor de las tramas que manda el cliente. */
+interface PeerState {
+  connection: ClientConnection;
+  opener: FrameOpener;
+}
 
 export interface CollabOptions {
   /** Sin base: documentos en memoria y sin permisos (solo para los tests del upgrade). */
@@ -99,7 +113,7 @@ export interface AttachCollabOptions {
 
 /** Monta Hocuspocus en `app`. Requiere @fastify/cookie registrado. */
 export function attachCollab(app: FastifyInstance, hocuspocus: Hocuspocus, { guard, auth }: AttachCollabOptions): void {
-  const connections = new WeakMap<object, ClientConnection>();
+  const connections = new WeakMap<object, PeerState>();
 
   const websocket = crossws({
     serverOptions: { maxPayload: COLLAB_MAX_MESSAGE_BYTES },
@@ -107,24 +121,38 @@ export function attachCollab(app: FastifyInstance, hocuspocus: Hocuspocus, { gua
       // La sesión se valida antes de aceptar el upgrade; el usuario queda en el contexto del peer.
       async upgrade(request) {
         const token = app.parseCookie(request.headers.get('cookie') ?? '')[SESSION_COOKIE];
-        const user = auth && token ? await auth.getUserBySessionToken(token) : null;
-        if (!user) return new Response(null, { status: 401, statusText: 'Unauthorized' });
-        return { context: { userId: user.id, sessionToken: token } };
+        const session = auth && token ? await auth.getSession(token) : null;
+        if (!session) return new Response(null, { status: 401, statusText: 'Unauthorized' });
+        return { context: { userId: session.user.id, sessionToken: token, txKey: session.txKey } };
       },
       open(peer) {
         const context: CollabContext = { userId: String(peer.context.userId), sessionToken: String(peer.context.sessionToken) };
-        const connection = hocuspocus.handleConnection(asWebSocketLike(peer.websocket), peer.request, context);
-        connections.set(peer, connection);
+        const txKey = peer.context.txKey as Uint8Array;
+        const socket = asWebSocketLike(peer.websocket);
+        // El saludo va antes que cualquier trama de Hocuspocus: el cliente no manda nada hasta recibirlo.
+        const connectionId = newConnectionId();
+        socket.send(sealHello(txKey, connectionId));
+        const connection = hocuspocus.handleConnection(sealedSocket(socket, new FrameSealer(txKey, connectionId, 's2c')), peer.request, context);
+        connections.set(peer, { connection, opener: new FrameOpener(txKey, connectionId, 'c2s') });
         // Hocuspocus cierra las conexiones inactivas; un pong cuenta como actividad.
         (peer.websocket as { on?: (event: string, listener: () => void) => void }).on?.('pong', () =>
           connection.touch(),
         );
       },
       message(peer, message) {
-        connections.get(peer)?.handleMessage(message.uint8Array());
+        const state = connections.get(peer);
+        if (!state) return;
+        let frame: Uint8Array;
+        try {
+          frame = state.opener.open(message.uint8Array());
+        } catch {
+          peer.close(INVALID_FRAME_CODE, 'invalid-frame');
+          return;
+        }
+        state.connection.handleMessage(frame);
       },
       close(peer, event) {
-        connections.get(peer)?.handleClose({ code: event.code ?? 1000, reason: event.reason ?? '' });
+        connections.get(peer)?.connection.handleClose({ code: event.code ?? 1000, reason: event.reason ?? '' });
         connections.delete(peer);
       },
       error(peer, error) {
@@ -184,6 +212,29 @@ export function attachCollab(app: FastifyInstance, hocuspocus: Hocuspocus, { gua
 async function waitForUnload(hocuspocus: Hocuspocus): Promise<void> {
   const deadline = Date.now() + 5_000;
   while (hocuspocus.documents.size > 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+}
+
+/** El socket que ve Hocuspocus: cada trama que manda sale sellada. */
+function sealedSocket(socket: WebSocketLike, sealer: FrameSealer): WebSocketLike {
+  return {
+    send(data) {
+      socket.send(sealer.seal(toBytes(data)));
+    },
+    close(code, reason) {
+      socket.close(code, reason);
+    },
+    get readyState() {
+      return socket.readyState;
+    },
+  };
+}
+
+function toBytes(data: Parameters<WebSocketLike['send']>[0]): Uint8Array {
+  if (data instanceof Uint8Array) return data;
+  if (typeof data === 'string') return new Uint8Array(Buffer.from(data, 'utf8'));
+  if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  throw new Error('Hocuspocus mandó una trama de un tipo no soportado');
 }
 
 /** crossws tipa el socket como Partial<WebSocket> (su propio tipo); Hocuspocus necesita send, close y readyState. */

@@ -11,6 +11,7 @@ import {
   type SharePreview,
 } from '@latexweb/shared';
 import { and, asc, eq, gt, isNull, or } from 'drizzle-orm';
+import { openProjectName } from '../../at-rest';
 import type { Db } from '../../db';
 import { ApiError } from '../../http';
 import { projectMembers, projects, shareLinks, users } from '../../schema';
@@ -154,7 +155,8 @@ export function createSharingService(db: Db, docs: ProjectDocs): SharingService 
 
     async preview(userId, token) {
       const link = await validLink(token);
-      const [project] = await db.select({ name: projects.name }).from(projects).where(eq(projects.id, link.projectId));
+      const [row] = await db.select({ id: projects.id, name: projects.name, keyVersion: projects.keyVersion }).from(projects).where(eq(projects.id, link.projectId));
+      const project = row ? { name: openProjectName(db.atRest, row) } : undefined;
       const [owner] = await db
         .select({ name: users.name })
         .from(projectMembers)

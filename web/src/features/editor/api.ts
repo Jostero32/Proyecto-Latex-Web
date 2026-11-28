@@ -27,8 +27,7 @@ export function useUploadFiles(projectId: string) {
   const client = useQueryClient();
   return useMutation({
     mutationFn: async (uploads: Upload[]) => {
-      const form = new FormData();
-      for (const upload of uploads) form.append('file', upload.data, upload.path);
+      const form = uploads.map((upload) => ({ name: 'file', filename: upload.path, data: upload.data }));
       return (await api<FileListResponse>(base(projectId), { method: 'POST', form })).files;
     },
     onSuccess: () => invalidate(client, projectId),

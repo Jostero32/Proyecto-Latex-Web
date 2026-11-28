@@ -1,8 +1,8 @@
 // Construcción del servidor (API REST + colaboración), separada del arranque para poder testearla.
 // La API vive bajo /api (documentada en /api/docs); la colaboración, en el WebSocket /collab.
 import cookie from '@fastify/cookie';
-import multipart from '@fastify/multipart';
 import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastify';
+import { PLAIN_CHANNEL, registerChannel } from './channel';
 import type { Db } from './db';
 import { createRequireUser, registerAuthHooks } from './features/auth/guard';
 import { authRoutes, type AuthDeps } from './features/auth/routes';
@@ -49,10 +49,6 @@ export interface AppDeps {
   docs?: boolean;
 }
 
-/** Campos de texto del multipart además de los archivos (p. ej. el nombre al importar). */
-const MAX_MULTIPART_FIELDS = 10;
-/** Largo máximo de un campo de texto: rutas de hasta 255 caracteres con margen. */
-const MAX_MULTIPART_FIELD_BYTES = 1024;
 /** Tope de un documento de colaboración sin proyectos (tests del upgrade). */
 const DEFAULT_DOC_MAX_BYTES = 10 * 1024 * 1024;
 
@@ -72,11 +68,13 @@ export async function buildApp(deps: AppDeps = {}, options: FastifyServerOptions
 
   await app.register(
     async (api) => {
-      api.get('/health', { schema: { hide: true } }, async () => ({ ok: true }));
+      api.get('/health', { config: PLAIN_CHANNEL, schema: { hide: true } }, async () => ({ ok: true }));
 
       if (deps.auth) {
         const auth = deps.auth;
         registerAuthHooks(api);
+        // Canal cifrado con K_tx para todo /api salvo login, registro y health (docs/specs/cifrado.md).
+        registerChannel(api, { auth: auth.service, replay: auth.replay });
         // Contexto encapsulado: el manejador de errores y el rate limit de auth no afectan a otras rutas.
         await api.register(async (scope) => authRoutes(scope, auth));
       }
@@ -95,18 +93,6 @@ export async function buildApp(deps: AppDeps = {}, options: FastifyServerOptions
           // Datos privados de cada usuario: nunca en una caché compartida.
           scope.addHook('onSend', async (_request, reply) => {
             if (!reply.hasHeader('Cache-Control')) reply.header('Cache-Control', 'private, no-store');
-          });
-          await scope.register(multipart, {
-            // Conserva la ruta del filename ("figuras/a.png"); se valida con normalizeProjectPath.
-            preservePath: true,
-            limits: {
-              fileSize: limits.fileMaxBytes,
-              files: limits.maxFiles,
-              fields: MAX_MULTIPART_FIELDS,
-              fieldSize: MAX_MULTIPART_FIELD_BYTES,
-              parts: limits.maxFiles + MAX_MULTIPART_FIELDS,
-              headerPairs: 100,
-            },
           });
           scope.addHook('preHandler', requireUser);
           await projectsRoutes(scope, { db, projects, limits });

@@ -2,9 +2,10 @@
 // o mover, y borrar.
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { RenameFileRequest } from '@latexweb/shared';
+import { readForm } from '../../channel';
 import type { Db } from '../../db';
 import { ApiError, contentDisposition } from '../../http';
-import { binary, empty, errors, idParams, multipart, skipValidation, wrap, wrapList } from '../../openapi';
+import { binary, empty, errors, FORM_FIELD_MAX_BYTES, FORM_MAX_FIELDS, idParams, sealedForm, skipValidation, UPLOAD_SLACK_BYTES, wrap, wrapList } from '../../openapi';
 import { currentUserId } from '../auth/guard';
 import { assertProjectAccess, type ProjectAction } from '../projects/service';
 import { binaryContentType, type FilesService, type IncomingFile, type ProjectLimits } from './service';
@@ -46,22 +47,21 @@ export async function filesRoutes(app: FastifyInstance, { db, files, limits }: F
           'Cada parte de archivo es un archivo y su filename es la ruta en el proyecto (`figuras/a.png`). Una ruta que ' +
           'ya existe (sin distinguir mayúsculas) reemplaza al archivo y conserva su id. Texto: extensión conocida y UTF-8.',
         params: projectParams,
-        ...multipart({ file: { type: 'array', items: { type: 'string', format: 'binary' } } }, 'Archivos'),
+        ...sealedForm({ file: { type: 'array', items: { type: 'string', format: 'binary' } } }, 'Archivos'),
         response: { 201: wrapList('files', 'ProjectFile'), ...errors },
       },
       validatorCompiler: skipValidation,
+      bodyLimit: limits.maxBytes + UPLOAD_SLACK_BYTES,
     },
     async (request, reply) => {
       const { project } = await access(request, 'write');
-      if (!request.isMultipart()) throw new ApiError(400, 'invalid_request', 'Se espera multipart/form-data');
+      const form = readForm(request, { maxFiles: limits.maxFiles, fileMaxBytes: limits.fileMaxBytes, maxFields: FORM_MAX_FIELDS, fieldMaxBytes: FORM_FIELD_MAX_BYTES });
       const incoming: IncomingFile[] = [];
       let total = 0;
-      for await (const part of request.parts()) {
-        if (part.type !== 'file') continue;
-        const data = await part.toBuffer();
-        total += data.length;
+      for (const file of form.files) {
+        total += file.data.length;
         if (total > limits.maxBytes) throw new ApiError(413, 'project_too_large', `La subida supera ${limits.maxBytes} bytes`);
-        incoming.push({ path: part.filename, data });
+        incoming.push({ path: file.filename, data: file.data });
       }
       if (incoming.length === 0) throw new ApiError(400, 'invalid_request', 'No llegó ningún archivo');
       return reply.code(201).send({ files: await files.upload(project.id, incoming) });

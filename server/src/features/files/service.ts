@@ -1,11 +1,13 @@
 // Archivos de un proyecto. El árbol (rutas, tipo, tamaño) está en `files`; el texto, en el Y.Doc del
 // proyecto (collab/documents.ts); los binarios, en S3. Orden de escritura: primero el contenido y después
 // la fila; al borrar, primero la fila. Un fallo deja contenido huérfano, nunca una fila sin contenido.
+// La ruta va cifrada en la base y `path_key` es su índice ciego (server/src/at-rest.ts).
 import { randomUUID } from 'node:crypto';
 import type { Readable } from 'node:stream';
 import { findPathCollision, isIgnoredPath, isUuid, normalizeProjectPath, pathKey, type ProjectFile } from '@latexweb/shared';
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import * as Y from 'yjs';
+import { byPath, openFile, openPath, pathIndex, sealPath, sealProjectFields } from '../../at-rest';
 import type { Db } from '../../db';
 import { isUniqueViolation } from '../../db';
 import { ApiError } from '../../http';
@@ -32,6 +34,7 @@ export interface IncomingFile {
 export interface PreparedFile {
   id: string;
   path: string;
+  /** La ruta en NFC y minúsculas (en memoria; en la base va el índice ciego). */
   pathKey: string;
   kind: 'text' | 'binary';
   size: number;
@@ -180,20 +183,24 @@ export function createFilesService({ db, storage, docs, limits }: FilesDeps): Fi
       ? (await db.select().from(files).where(and(eq(files.projectId, projectId), eq(files.id, fileId))))[0]
       : undefined;
     if (!row) throw new ApiError(404, 'not_found', 'El archivo no existe');
-    return row;
+    return openFile(db.atRest, row);
   }
 
   async function existingFiles(projectId: string): Promise<ExistingFile[]> {
-    return db
-      .select({ id: files.id, path: files.path, pathKey: files.pathKey, kind: files.kind, size: files.size })
+    const rows = await db
+      .select({ id: files.id, path: files.path, keyVersion: files.keyVersion, kind: files.kind, size: files.size })
       .from(files)
       .where(eq(files.projectId, projectId));
+    return rows.map((row) => {
+      const path = openPath(db.atRest, row);
+      return { id: row.id, path, pathKey: pathKey(path), kind: row.kind, size: row.size };
+    });
   }
 
   const service: FilesService = {
     async list(projectId) {
-      const rows = await db.select().from(files).where(eq(files.projectId, projectId)).orderBy(asc(files.path));
-      return rows.map(toProjectFile);
+      const rows = await db.select().from(files).where(eq(files.projectId, projectId));
+      return rows.map((row) => openFile(db.atRest, row)).sort(byPath).map(toProjectFile);
     },
 
     async putBinaries(projectId, prepared) {
@@ -219,7 +226,15 @@ export function createFilesService({ db, storage, docs, limits }: FilesDeps): Fi
           for (const file of prepared) {
             const values = { kind: file.kind, size: file.size, updatedAt: new Date() };
             if (previous.has(file.id)) await tx.update(files).set(values).where(eq(files.id, file.id));
-            else await tx.insert(files).values({ id: file.id, projectId, path: file.path, pathKey: file.pathKey, ...values });
+            else {
+              await tx.insert(files).values({
+                id: file.id,
+                projectId,
+                ...sealPath(db.atRest, file.id, file.path),
+                pathKey: pathIndex(db.atRest, projectId, file.path),
+                ...values,
+              });
+            }
           }
           await tx.update(projects).set({ updatedAt: sql`now()` }).where(eq(projects.id, projectId));
         });
@@ -266,7 +281,7 @@ export function createFilesService({ db, storage, docs, limits }: FilesDeps): Fi
       });
       const [row] = await db.update(files).set({ size, updatedAt: new Date() }).where(eq(files.id, file.id)).returning();
       await touchProject(projectId);
-      return toProjectFile(row ?? file);
+      return toProjectFile(row ? openFile(db.atRest, row) : file);
     },
 
     async rename(project, fileId, rawPath) {
@@ -279,17 +294,17 @@ export function createFilesService({ db, storage, docs, limits }: FilesDeps): Fi
         const row = await db.transaction(async (tx) => {
           const [updated] = await tx
             .update(files)
-            .set({ path, pathKey: pathKey(path), updatedAt: new Date() })
+            .set({ ...sealPath(db.atRest, file.id, path), pathKey: pathIndex(db.atRest, project.id, path), updatedAt: new Date() })
             .where(eq(files.id, file.id))
             .returning();
-          // El documento principal sigue al archivo.
-          const main = project.mainFile === file.path ? { mainFile: path } : {};
+          // El documento principal sigue al archivo (nombre y principal se vuelven a cifrar juntos: una versión por fila).
+          const main = project.mainFile === file.path ? sealProjectFields(db.atRest, project.id, { name: project.name, mainFile: path }) : {};
           await tx.update(projects).set({ ...main, updatedAt: sql`now()` }).where(eq(projects.id, project.id));
           return updated;
         });
         docs.notify(project.id, 'files-changed');
         if (project.mainFile === file.path) docs.notify(project.id, 'project-changed');
-        return toProjectFile(row ?? file);
+        return toProjectFile(row ? openFile(db.atRest, row) : file);
       } catch (error) {
         if (isUniqueViolation(error)) throw new ApiError(409, 'path_conflict', 'Ya existe un archivo con esa ruta');
         throw error;

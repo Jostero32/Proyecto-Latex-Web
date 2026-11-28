@@ -16,3 +16,14 @@ export type AuthErrorCode = 'invalid_email' | 'weak_password' | 'invalid_name' |
 export interface RegisterRequest { email: string; password: string; name?: string }
 export interface LoginRequest { email: string; password: string }
 export interface AuthResponse { user: PublicUser }
+
+/**
+ * Respuesta de login y registro: la única que viaja sin cifrado de aplicación (solo TLS). `txKey` es
+ * la clave de sesión K_tx (32 bytes en base64url) y `serverTime`, para corregir el reloj del cliente
+ * (la ventana del anti-replay es de ±60 s). Ver docs/specs/cifrado.md.
+ */
+export interface SessionResponse { user: PublicUser; txKey: string; serverTime: string }
+
+/** Vida de la sesión: sin actividad y absoluta. */
+export const SESSION_IDLE_MS = 30 * 60 * 1000;
+export const SESSION_ABSOLUTE_MS = 12 * 60 * 60 * 1000;
