@@ -148,13 +148,27 @@ del ámbito de los hooks.
   objetos quedan por versión. Con 0, la versión vieja se puede quitar de `AT_REST_KEYS`. El README trae
   la demostración paso a paso.
 
-### 3.5 DES y OTP
-- `pnpm crypto:demo` (`shared/src/crypto/demo.ts`, no se exporta) muestra AES-GCM, la fuerza bruta de
-  DES sobre 8 a 20 bits y OTP. DES no protege nada del sistema.
-- **OTP: no encontré un uso honesto.** Los secretos cortos de un solo uso del sistema son el token de
-  sesión, el del enlace para compartir y `K_tx`. Los dos primeros ya se guardan como hash y no necesitan
-  cifrado. Para `K_tx`, un pad igual de largo tendría que viajar por el mismo canal que se quiere
-  proteger, así que no agrega nada sobre GCM. Queda como módulo con demo y pruebas, sin forzarlo.
+### 3.5 DES y OTP en el sistema (cambio del 30 de noviembre, pedido del curso)
+El curso exige que DES y OTP se usen sobre datos reales, no solo en la demo. Se integran donde no bajan
+la seguridad: AES-256-GCM sigue siendo la protección principal en todos lados.
+
+- **OTP en la entrega de `K_tx`.** Login, registro y la entrega tras Google son las únicas respuestas
+  sin AES. Ahora el cliente genera en cada intento un pad aleatorio de 32 bytes (el largo de `K_tx`) y
+  lo manda en la cabecera `X-Lw-Otp-Pad` (base64url). El servidor responde `txKeyOtp = K_tx ⊕ pad` en
+  lugar de `K_tx`; el cliente lo descifra con `OneTimePad.decrypt`, que destruye el pad. El pad es de
+  un solo uso, del mismo largo que el mensaje y aleatorio (las tres reglas de OTP). Sin la cabecera, la
+  ruta responde 400 `otp_required`.
+  **Qué aporta y qué no:** `K_tx` ya no aparece en claro en el cuerpo de ninguna respuesta (por ejemplo,
+  en un registro o una caché de respuestas del proxy). El pad viaja en la petición por el mismo TLS, así
+  que quien vea petición y respuesta juntas recupera `K_tx`: frente a ese atacante no mejora lo anterior.
+- **DES en el resultado de compilación.** El resultado del job (diagnósticos con fragmentos del log del
+  documento) se guarda en Redis cifrado así: DES-CBC (IV aleatorio de 8 bytes) por dentro y AES-256-GCM
+  por fuera, como antes. La clave DES (8 bytes) se deriva de la clave de reposo de la versión con
+  AES-CMAC(clave, `lw1|des|job-result`): no hay clave nueva que configurar, y rota con la de reposo.
+  **Por qué no debilita:** para leer el resultado hay que romper primero AES-256-GCM; la fuerza bruta
+  sobre los 56 bits de DES solo sirve después de eso. Un resultado guardado antes de este cambio no se
+  abre y la compilación se informa como vencida (los jobs duran un día).
+- `pnpm crypto:demo` sigue mostrando AES-GCM, la fuerza bruta de DES sobre 8 a 20 bits y OTP.
 
 ## 4. Archivos
 - **Nuevos:** `shared/src/crypto/` (`aes256.ts`, `gcm.ts`, `cmac.ts`, `des.ts`, `otp.ts`, `cipher.ts`,

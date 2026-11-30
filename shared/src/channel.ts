@@ -5,8 +5,9 @@
 // (application/vnd.latexweb.sealed) o, si el método no lleva cuerpo, en la cabecera X-Lw-Sealed
 // (base64url). AAD = lw1|req|<MÉTODO>|<url>|<id>. El texto plano es un sobre: {id, ts, type} + cuerpo.
 // Respuesta: el mismo estado y el sellado del sobre {type, disposition} + cuerpo, con AAD = lw1|res|<id>|<estado>.
-import { bytesToHex, fromUtf8, utf8 } from './crypto/cipher';
+import { base64ToBytes, bytesToBase64Url, bytesToHex, fromUtf8, utf8 } from './crypto/cipher';
 import { GcmAuthError, open, seal } from './crypto/gcm';
+import { OneTimePad } from './crypto/otp';
 import { randomBytes } from './crypto/random';
 
 export const SEALED_CONTENT_TYPE = 'application/vnd.latexweb.sealed';
@@ -248,4 +249,39 @@ export class FrameOpener {
     this.last = seq;
     return plain.subarray(SEQ_BYTES);
   }
+}
+
+// --- OTP en la entrega de K_tx (docs/specs/cifrado.md, "DES y OTP en el sistema") -----------------
+// Login, registro y la entrega tras Google son las únicas respuestas sin AES: K_tx va cifrada con un
+// pad de un solo uso que el cliente genera en cada intento y manda en X-Lw-Otp-Pad. La respuesta lleva
+// txKeyOtp = K_tx XOR pad; el cliente la descifra y destruye el pad.
+
+export const OTP_PAD_HEADER = 'x-lw-otp-pad';
+export const TX_KEY_BYTES = 32;
+
+/** Cliente: pad nuevo para un intento de login (32 bytes, el largo de K_tx) y su valor de cabecera. */
+export function newTxKeyPad(): { pad: Uint8Array; header: string } {
+  const pad = new OneTimePad().generateKey(TX_KEY_BYTES);
+  return { pad, header: bytesToBase64Url(pad) };
+}
+
+/** Server: el pad de la cabecera, o null si falta o no mide 32 bytes. */
+export function readTxKeyPad(header: unknown): Uint8Array | null {
+  if (typeof header !== 'string') return null;
+  try {
+    const pad = base64ToBytes(header);
+    return pad.length === TX_KEY_BYTES ? pad : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Server: K_tx cifrada con el pad (OTP), en base64url. */
+export function maskTxKey(txKey: Uint8Array, pad: Uint8Array): string {
+  return bytesToBase64Url(new OneTimePad().apply(txKey, pad));
+}
+
+/** Cliente: K_tx a partir de la respuesta. Destruye el pad: no puede volver a usarse. */
+export function unmaskTxKey(txKeyOtp: string, pad: Uint8Array): Uint8Array {
+  return new OneTimePad().decrypt(base64ToBytes(txKeyOtp), pad);
 }

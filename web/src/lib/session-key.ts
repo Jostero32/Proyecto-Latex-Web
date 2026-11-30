@@ -73,9 +73,9 @@ export const getSessionKey = (): SessionKey | null => current;
 export const serverNow = (): number => Date.now() + (current?.offsetMs ?? 0);
 
 /** Guarda la clave de un login o registro y se la pasa a las otras pestañas (comparten la cookie). */
-export function setSessionKey(txKey: string, serverTime: string): void {
+export function setSessionKey(txKey: Uint8Array, serverTime: string): void {
   const parsed = Date.parse(serverTime);
-  const key = { txKey: base64ToBytes(txKey), offsetMs: Number.isFinite(parsed) ? parsed - Date.now() : 0 };
+  const key = { txKey, offsetMs: Number.isFinite(parsed) ? parsed - Date.now() : 0 };
   write(key);
   channel?.postMessage({ type: 'key', ...toStored(key) } satisfies RelayMessage);
 }

@@ -3,7 +3,7 @@ import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from
 import rateLimit, { normalizeIP } from '@fastify/rate-limit';
 import { PRIVACY_NOTICE, type AcceptPrivacyRequest } from '@latexweb/shared';
 import type { Redis } from 'ioredis';
-import { bytesToBase64Url, type SessionResponse } from '@latexweb/shared';
+import { maskTxKey, OTP_PAD_HEADER, readTxKeyPad, type SessionResponse } from '@latexweb/shared';
 import { PLAIN_CHANNEL, type ReplayGuard } from '../../channel';
 import { ApiError, sendError } from '../../http';
 import { errors, ref, wrap } from '../../openapi';
@@ -33,16 +33,29 @@ const credentials = (withName: boolean) => ({
   },
 });
 const noSession = { security: [] as never[] };
-/** Login y registro: usuario, clave de sesión K_tx y hora del server (docs/specs/cifrado.md). */
+/** Login y registro: usuario, clave de sesión K_tx cifrada con OTP y hora del server (docs/specs/cifrado.md). */
 const sessionResponse = {
   type: 'object',
   properties: {
     user: ref('User'),
-    txKey: { type: 'string', description: 'Clave de sesión K_tx (32 bytes, base64url) para el canal cifrado' },
+    txKeyOtp: {
+      type: 'string',
+      description: 'Clave de sesión K_tx XOR el pad de un solo uso de la cabecera X-Lw-Otp-Pad (32 bytes, base64url)',
+    },
     serverTime: { type: 'string', format: 'date-time' },
   },
-  required: ['user', 'txKey', 'serverTime'],
+  required: ['user', 'txKeyOtp', 'serverTime'],
 };
+
+/**
+ * OTP en la entrega de K_tx: el pad de un solo uso que manda el cliente (32 bytes, base64url). Se lee
+ * antes de crear la sesión: sin pad válido no se hace nada.
+ */
+function requirePad(request: FastifyRequest): Uint8Array {
+  const pad = readTxKeyPad(request.headers[OTP_PAD_HEADER]);
+  if (!pad) throw new ApiError(400, 'otp_required', 'Falta el pad de un solo uso (X-Lw-Otp-Pad, 32 bytes en base64url)');
+  return pad;
+}
 const AUTH_BODY_LIMIT = 4096;
 
 const ERROR_STATUS: Record<AuthError['code'], number> = {
@@ -112,9 +125,10 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
       expires: session.expiresAt,
     });
 
-  const sessionBody = (session: SessionResult): SessionResponse => ({
+  const sessionBody = (session: { user: SessionResult['user']; txKey: Uint8Array }, pad: Uint8Array): SessionResponse => ({
     user: session.user,
-    txKey: bytesToBase64Url(session.txKey),
+    // OTP: K_tx nunca va en claro en el cuerpo; el pad se borra después de usarlo.
+    txKeyOtp: maskTxKey(session.txKey, pad),
     serverTime: new Date().toISOString(),
   });
 
@@ -223,6 +237,7 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
     schema: { tags: ['auth'], summary: 'Recoger una vez la clave de sesión después de Google',
       response: { 200: sessionResponse, 204: { type: 'null' }, ...errors } },
   }, async (request, reply) => {
+    const pad = requirePad(request);
     const signed = request.cookies[handoffCookie];
     reply.clearCookie(handoffCookie, flowCookieOptions);
     if (!deps.google) return reply.code(204).send();
@@ -233,21 +248,22 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
     if (!session) return reply.code(204).send();
     const handoff = await deps.google.states.consume(`handoff:${cookie.value}`, googleHash(token));
     if (!handoff) return reply.code(204).send();
-    return { user: session.user, txKey: bytesToBase64Url(session.txKey), serverTime: new Date().toISOString() };
+    return sessionBody(session, pad);
   });
 
   // bodyLimit: un email y una contraseña de hasta 256 caracteres entran de sobra en 4 KB.
-  // Credenciales locales y bootstrap OAuth entregan K_tx protegida por TLS.
+  // Credenciales locales y bootstrap OAuth entregan K_tx protegida por TLS y cifrada con OTP.
   app.post('/auth/register', {
     preHandler: limitAuth,
     bodyLimit: AUTH_BODY_LIMIT,
     config: PLAIN_CHANNEL,
     schema: { tags: ['auth'], summary: 'Crear una cuenta e iniciar sesión', ...noSession, body: credentials(true), response: { 201: sessionResponse, ...errors } },
   }, async (request, reply) => {
+    const pad = requirePad(request);
     const body = objectBody(request);
     await dropCurrentSession(request);
     const session = await service.register({ email: body.email, password: body.password, name: body.name });
-    return setSession(reply, session).code(201).send(sessionBody(session));
+    return setSession(reply, session).code(201).send(sessionBody(session, pad));
   });
 
   app.post('/auth/login', {
@@ -256,10 +272,11 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
     config: PLAIN_CHANNEL,
     schema: { tags: ['auth'], summary: 'Iniciar sesión (deja la cookie sid)', ...noSession, body: credentials(false), response: { 200: sessionResponse, ...errors } },
   }, async (request, reply) => {
+    const pad = requirePad(request);
     const body = objectBody(request);
     await dropCurrentSession(request);
     const session = await service.login({ email: body.email, password: body.password });
-    return setSession(reply, session).send(sessionBody(session));
+    return setSession(reply, session).send(sessionBody(session, pad));
   });
 
   app.post('/auth/logout', { schema: { tags: ['auth'], summary: 'Cerrar la sesión', response: { 204: { type: 'null', description: 'Sin contenido' } } } }, async (request, reply) => {

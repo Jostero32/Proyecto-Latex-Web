@@ -1,4 +1,4 @@
-import { bytesToBase64Url } from '@latexweb/shared';
+import { bytesToBase64Url, newTxKeyPad, OTP_PAD_HEADER, unmaskTxKey } from '@latexweb/shared';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../src/app';
@@ -116,15 +116,18 @@ describe('flujo HTTP de Google', () => {
     const handoff = callback.cookies.find((c) => c.name === '__Host-pliego-channel')!;
     expect(handoff).toMatchObject({ httpOnly: true, secure: true, sameSite: 'Lax' });
     const cookie = `${handoff.name}=${handoff.value}; sid=new-session`;
+    const { pad, header } = newTxKeyPad();
     const post = (cookie: string, origin?: string) => h.app.inject({ method: 'POST', url: '/api/auth/google/session',
-      headers: { cookie, ...(origin ? { origin } : {}) } });
+      headers: { cookie, [OTP_PAD_HEADER]: header, ...(origin ? { origin } : {}) } });
     expect(JSON.stringify(callback.headers)).not.toContain(bytesToBase64Url(session.txKey));
     expect((await post(cookie)).statusCode).toBe(403);
     expect((await post(cookie, 'https://evil.example')).statusCode).toBe(403);
     expect((await post(cookie.replace('new-session', 'old-session'), 'http://localhost:55173')).statusCode).toBe(204);
     const response = await post(cookie, 'http://localhost:55173');
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({ user, txKey: bytesToBase64Url(session.txKey) });
+    // OTP: la respuesta trae K_tx XOR pad, nunca K_tx en claro.
+    expect(response.body).not.toContain(bytesToBase64Url(session.txKey));
+    expect(unmaskTxKey(response.json<{ txKeyOtp: string }>().txKeyOtp, pad)).toEqual(session.txKey);
     expect(response.headers['cache-control']).toContain('no-store');
     expect((await post(cookie, 'http://localhost:55173')).statusCode).toBe(204);
     expect((await post('sid=new-session', 'http://localhost:55173')).statusCode).toBe(204);

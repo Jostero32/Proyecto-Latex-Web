@@ -3,6 +3,8 @@
 // repetida, la marca de tiempo vencida, el cuerpo en claro y el sello movido a otra ruta.
 import {
   bytesToBase64Url,
+  newTxKeyPad,
+  OTP_PAD_HEADER,
   openResponse,
   REQUEST_ID_HEADER,
   SEALED_CONTENT_TYPE,
@@ -146,7 +148,7 @@ describe('canal REST cifrado', () => {
     const login = await harness.app.inject({
       method: 'POST',
       url: '/api/auth/login',
-      headers: { origin: ORIGIN },
+      headers: { origin: ORIGIN, [OTP_PAD_HEADER]: newTxKeyPad().header },
       payload: { email: 'ana@ejemplo.com', password: 'clave-larga-1' },
     });
     expect(login.statusCode).toBe(200);

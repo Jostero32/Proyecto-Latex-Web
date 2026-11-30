@@ -46,6 +46,8 @@ interface RequestOptions {
   json?: unknown;
   /** Subida de archivos (formulario sellado). */
   form?: UploadPart[];
+  /** Cabeceras extra de una ruta en claro (p. ej. el pad OTP del login). */
+  headers?: Record<string, string>;
   signal?: AbortSignal;
 }
 
@@ -114,7 +116,7 @@ async function send(url: string, options: RequestOptions): Promise<Response> {
     ? await request(url, {
         method: options.method ?? 'GET',
         signal: options.signal,
-        headers: options.json === undefined ? undefined : { 'content-type': 'application/json' },
+        headers: { ...options.headers, ...(options.json === undefined ? {} : { 'content-type': 'application/json' }) },
         body: options.json === undefined ? undefined : JSON.stringify(options.json),
       })
     : await sealedSend(url, options);

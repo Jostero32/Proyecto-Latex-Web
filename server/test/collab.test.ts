@@ -6,7 +6,7 @@ import { openAuditEvent } from '../src/at-rest';
 import { mutationAudit, projectMembers } from '../src/schema';
 import type { AddressInfo } from 'node:net';
 import { connect } from 'node:net';
-import { base64ToBytes, FrameOpener, FrameSealer, openHello, type ProjectFile, type ProjectSummary } from '@latexweb/shared';
+import { newTxKeyPad, OTP_PAD_HEADER, unmaskTxKey, FrameOpener, FrameSealer, openHello, type ProjectFile, type ProjectSummary } from '@latexweb/shared';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
@@ -395,12 +395,13 @@ describe('colaboración en un proyecto', () => {
     a.edit(mainId, (text) => text.insert(0, 'SESION_REVOCADA'));
     await expect.poll(() => a.events).toContainEqual({ kind: 'close', reason: 'session-expired' });
     // Una sesión nueva comprueba el estado que realmente conservó el servidor.
+    const { pad, header } = newTxKeyPad();
     const login = await harness.app.inject({
-      method: 'POST', url: '/api/auth/login', headers: { origin: ORIGIN },
+      method: 'POST', url: '/api/auth/login', headers: { origin: ORIGIN, [OTP_PAD_HEADER]: header },
       payload: { email: 'duena@ejemplo.com', password: 'clave-larga-1' },
     });
     const cookie = login.cookies.find((c) => c.name === 'sid');
-    const session = { cookie: `sid=${cookie?.value}`, txKey: base64ToBytes(login.json<{ txKey: string }>().txKey) };
+    const session = { cookie: `sid=${cookie?.value}`, txKey: unmaskTxKey(login.json<{ txKeyOtp: string }>().txKeyOtp, pad) };
     const stored = await sealedInject(harness.app, session, { method: 'GET', url: `/api/projects/${project.id}/files/${mainId}` });
     expect(stored.statusCode).toBe(200);
     expect(stored.body).not.toContain('SESION_REVOCADA');
