@@ -29,4 +29,22 @@ Revisión manual: identidad DNS, confianza de CA, downgrade por URL/versión, HB
 montajes de secretos, conexión del rotador y datos/credenciales conservados. TLS autentica al servidor;
 SCRAM autentica al usuario de BD. No se configura mTLS ni se modifica TLS de Redis/MinIO.
 
-El estado observado en producción se añadirá después de desplegar y verificar.
+## Producción verificada — 30 de noviembre de 2026
+
+Desplegado en la rama cifrado, código c0fdeab. ssl=on; la conexión del backend comprobada mediante
+pg_stat_ssl negocia TLSv1.3, TLS_AES_256_GCM_SHA384, 256 bits. HBA sin errores; una conexión TCP
+sin TLS con las mismas credenciales devuelve rechazo 28000. La clave de servidor tiene permisos
+600, propiedad postgres:postgres. El certificado vence el 30 de noviembre de 2027 a las 17:43 UTC.
+El generador repetido no modifica las claves existentes.
+
+10 comprobaciones funcionales HTTPS aprobadas: API, registro temporal, privacidad por canal AES,
+crear/leer/actualizar proyecto, consultar bitácora, borrar proyecto, logout y retirar la cuenta.
+Se conserva 1 proyecto, 1 archivo y 4 cuentas existentes. La bitácora pasa de 17 a 20 eventos por
+las tres mutaciones desechables de auditoría. Los servicios quedan saludables; solo se recrearon
+postgres y server. Redis, MinIO, worker y frontend siguieron ejecutándose.
+
+Se guardó respaldo privado de PostgreSQL, .env, Compose, certificados e imagen de recuperación.
+.env se comprobó idéntico antes/después; las claves AT_REST no se regeneraron. Los permisos de
+metadatos Git y dos carpetas con archivos de root se corrigieron para actualizar el checkout; los
+cuatro archivos que no podían retirarse eran idénticos al commit y se conservaron en respaldo.
+La infraestructura y las claves de pruebas aisladas se eliminaron después de la verificación.
