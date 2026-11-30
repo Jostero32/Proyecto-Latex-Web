@@ -39,11 +39,17 @@ flowchart LR
 - Para desarrollar fuera de los contenedores: Node 22 (`.nvmrc`) y pnpm por corepack (`corepack enable pnpm`).
 
 ## Levantar todo con Docker
+Con Docker iniciado, en Linux, macOS o Git Bash (Windows):
 ```sh
-cp .env.example .env        # y generar las claves AT_REST_* (ver el comentario en el archivo)
-sh ops/postgres/generate-tls.sh  # una sola vez, antes de iniciar postgres
-docker compose up -d --build
+sh ops/setup.sh
 ```
+La primera vez crea `.env` con claves aleatorias y los certificados TLS de PostgreSQL en `secrets/` (ninguno
+se sube a git); las siguientes los conserva y solo hace `docker compose up -d --build`. Desde PowerShell:
+`& "$env:ProgramFiles\Git\bin\bash.exe" ops/setup.sh`.
+
+Guarda una copia privada de `.env` y `secrets/postgres-tls`: los datos están cifrados con las claves de
+`.env`, y perderlo es perder los datos. Si falta `.env` pero ya hay volúmenes, el script se detiene.
+
 La primera vez tarda: construye la imagen de TeX Live completa (~5 GB). Después:
 
 | Servicio | URL en el equipo |

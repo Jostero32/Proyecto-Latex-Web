@@ -115,11 +115,23 @@ Verificado en Docker 29.5.3 (API 1.54) con todos los flags del sandbox:
   `COMPILE_STORAGE_VOLUME=latexweb-compile-storage` y `SERVER_HOST=0.0.0.0`. Las demás `COMPILE_*` usan
   sus valores por defecto, salvo que se definan en `.env`.
 
+### Preparación inicial
+- `ops/setup.sh` (POSIX: Linux, macOS y Git Bash en Windows) crea `.env` una sola vez desde `.env.example`
+  con claves aleatorias, genera los certificados TLS de PostgreSQL con `ops/postgres/generate-tls.sh` si
+  faltan y ejecuta `docker compose up -d --build`. Repetirlo no regenera nada.
+- Si existen volúmenes persistentes y falta `.env`, el script se detiene: se debe restaurar el `.env`
+  original para conservar acceso a los datos cifrados.
+- En Git Bash, `MSYS_NO_PATHCONV=1` evita que el sujeto `/CN=...` de openssl se convierta en ruta de Windows.
+- Los montajes TLS usan `create_host_path: false`, para que Compose no cree directorios vacíos cuando
+  falten los certificados. La generación ocurre antes de iniciar servicios, no dentro de Compose, porque
+  la interpolación de `.env` sucede antes de arrancarlos y server/compiler deben conservar las mismas claves.
+
 ## 4. Archivos
 **Crear:** `Dockerfile`, `.dockerignore` y `apps/compiler/test/integration/volume-mode.test.ts`.
 
 **Modificar:**
 - `docker-compose.yml`;
+- `ops/setup.sh`, `ops/postgres/generate-tls.sh` y `README.md`, para preparar el entorno inicial;
 - `apps/compiler/src/config.ts`, `docker/docker-args.ts` y `worker/processor.ts`, con sus tests;
 - `apps/server/src/config.ts`, con su test;
 - `.env.example`, `CLAUDE.md` (sección Comandos) y `docs/specs/compilacion.md` (el modo volumen en
