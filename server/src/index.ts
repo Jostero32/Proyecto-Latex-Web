@@ -26,7 +26,7 @@ async function main(): Promise<void> {
     // ioredis reintenta la conexión solo; los errores de cada comando se manejan donde se usan.
   });
   const queue = createBullCompileQueue(redis, config.compile.ttlSeconds, config.atRest.ring);
-  const db = createDb(config.databaseUrl, config.atRest);
+  const db = createDb(config.databaseUrl, config.atRest, config.databaseTls);
   await migrateDb(db);
   const auth = createAuthService(db, { atRest: config.atRest.ring });
   const storage = createStorage(config.storage, config.atRest.ring);

@@ -2,6 +2,7 @@
 import { ConfigError, envPositiveInteger, type Env } from '@latexweb/shared';
 import { GOOGLE_CALLBACK, type GoogleConfig } from './features/auth/google';
 import { envKey, envKeyRing } from '@latexweb/shared';
+import type { DatabaseTlsConfig } from './db';
 import type { AtRestKeys } from './at-rest';
 import type { CompileConfig } from './features/compile/service';
 import type { ProjectLimits } from './features/files/service';
@@ -16,6 +17,7 @@ export interface ServerConfig {
   port: number;
   redisUrl: string;
   databaseUrl: string;
+  databaseTls?: DatabaseTlsConfig;
   /** Cookie de sesión con el atributo Secure (obligatorio en producción, con HTTPS). */
   cookieSecure: boolean;
   /** Timeout para recibir una petición completa (contra subidas lentas tipo slowloris). */
@@ -48,6 +50,7 @@ export function loadConfig(env: Env = process.env): ServerConfig {
     port: envPositiveInteger(env, 'SERVER_PORT', 53000),
     redisUrl: env.REDIS_URL ?? 'redis://127.0.0.1:56379',
     databaseUrl: env.DATABASE_URL ?? 'postgresql://latexweb:latexweb@127.0.0.1:55432/latexweb',
+    ...(env.DATABASE_TLS_CA_FILE?.trim() ? { databaseTls: { caFile: env.DATABASE_TLS_CA_FILE.trim() } } : {}),
     cookieSecure: env.COOKIE_SECURE === 'true',
     requestTimeoutMs: envPositiveInteger(env, 'SERVER_REQUEST_TIMEOUT_MS', 120_000),
     security: {

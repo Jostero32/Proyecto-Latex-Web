@@ -41,6 +41,7 @@ flowchart LR
 ## Levantar todo con Docker
 ```sh
 cp .env.example .env        # y generar las claves AT_REST_* (ver el comentario en el archivo)
+sh ops/postgres/generate-tls.sh  # una sola vez, antes de iniciar postgres
 docker compose up -d --build
 ```
 La primera vez tarda: construye la imagen de TeX Live completa (~5 GB). Después:
@@ -241,3 +242,51 @@ legados; los artefactos temporales de compilaciones previas se descartan y puede
 Los jobs antiguos no se convierten en jobs cifrados: termina la cola antes de cambiar de versión.
 Conservar las claves y el índice permite leer los datos y mantener sus rutas en futuras actualizaciones.
 Detalles y límites: [revisión de integración](docs/revision-integracion-cifrado.md).
+
+## TLS obligatorio entre backend y PostgreSQL
+
+En Docker, PostgreSQL exige **TLS 1.3 por TCP** y SCRAM-SHA-256. El backend verifica la CA y el
+nombre `postgres` con `rejectUnauthorized: true`; el certificado también permite localhost y sus
+IPs para herramientas locales. El socket Unix de mantenimiento conserva su política anterior.
+No se abren puertos nuevos. Esto complementa AES-GCM en los campos guardados.
+
+Primera configuración, desde la raíz del repo:
+
+```bash
+sh ops/postgres/generate-tls.sh
+```
+
+Genera una CA privada (10 años) y un certificado de servidor (1 año) en `secrets/postgres-tls/`.
+El script se niega a sobrescribir ese directorio. Respalda sus claves con permisos privados; Git y
+los contextos Docker las excluyen. Nunca publiques `ca.key` ni `server.key`. Solo PostgreSQL recibe
+la clave del servidor, copiada a tmpfs y modo 600; el backend recibe únicamente `ca.crt`.
+
+Para actualizar una instalación existente: respaldo habitual de BD/objetos/.env, descargar `cifrado`,
+generar los certificados si aún no existen y ejecutar:
+
+```bash
+sudo docker compose build server
+sudo docker compose up -d --no-deps postgres
+sudo docker compose up -d --no-deps server
+```
+
+El cambio requiere una breve reconexión de la aplicación. No uses `down -v` ni regeneres las claves
+AT_REST: no cambian. No se requieren migraciones SQL nuevas. Server y `crypto:rotate` leen
+`DATABASE_TLS_CA_FILE` desde config.ts; Docker lo fija a `/certs/ca.crt`. Para `pnpm dev` o rotación
+fuera de Docker, define `DATABASE_TLS_CA_FILE=../secrets/postgres-tls/ca.crt` en `.env` (cwd server).
+No añadas sslmode/sslrootcert/sslkey a DATABASE_URL cuando uses esta variable: node-postgres podría
+reemplazar la configuración SSL y el código lo rechaza explícitamente.
+
+Los tests locales detectan la CA generada y conectan por TLS a la BD de pruebas; con credenciales o
+puerto distintos usa TEST_ADMIN_DATABASE_URL y parámetros `sslmode=verify-full` y `sslrootcert`.
+Nunca apuntes los tests a la base de producción: el setup recrea `latexweb_test`.
+La suite `postgres-tls.test.ts` requiere TEST_TLS_DATABASE_URL (sin parámetros SSL), TEST_TLS_CA_FILE
+y TEST_TLS_WRONG_CA_FILE de infraestructura desechable; el nombre `postgres-wrong` debe resolver al
+mismo servidor TLS sin estar incluido en su certificado. Prueba conexión válida, TCP plano, CA
+incorrecta, DNS incorrecto, TLS 1.2 y anulación de opciones mediante URL.
+
+Renueva el certificado de servidor **antes de un año**, conservando la CA que el backend confía;
+sustituye certificado/clave de forma privada y recrea postgres para copiar los nuevos a tmpfs.
+Si cambias la CA, actualiza también el certificado del servidor y la CA montada en el backend.
+Ver [revisión TLS](docs/revision-tls-postgres.md) y
+[documentación de PostgreSQL](https://www.postgresql.org/docs/17/ssl-tcp.html).

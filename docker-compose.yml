@@ -25,6 +25,10 @@ x-hardening: &hardening
 services:
   postgres:
     image: postgres:17-alpine
+    entrypoint: ["/bin/sh", "/usr/local/bin/pliego-tls-entrypoint.sh"]
+    command: ["postgres", "-c", "ssl=on", "-c", "ssl_min_protocol_version=TLSv1.3", "-c", "ssl_cert_file=/run/postgres-tls/server.crt", "-c", "ssl_key_file=/run/postgres-tls/server.key", "-c", "hba_file=/etc/postgresql/pg_hba.conf"]
+    tmpfs:
+      - /run/postgres-tls:rw,nosuid,nodev,noexec,size=1m
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-latexweb}
@@ -34,6 +38,9 @@ services:
       - "127.0.0.1:${POSTGRES_PORT:-55432}:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
+      - ./secrets/postgres-tls/server:/tls-source:ro
+      - ./ops/postgres/tls-entrypoint.sh:/usr/local/bin/pliego-tls-entrypoint.sh:ro
+      - ./ops/postgres/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
@@ -93,6 +100,8 @@ services:
       context: .
       dockerfile: server/Dockerfile
     image: latexweb-server:dev
+    volumes:
+      - ./secrets/postgres-tls/ca.crt:/certs/ca.crt:ro
     tmpfs:
       - /tmp:rw,nosuid,nodev,noexec,size=64m
     environment:
@@ -100,6 +109,7 @@ services:
       SERVER_PORT: 3000
       REDIS_URL: redis://redis:6379
       DATABASE_URL: postgresql://${POSTGRES_USER:-latexweb}:${POSTGRES_PASSWORD:-latexweb}@postgres:5432/${POSTGRES_DB:-latexweb}
+      DATABASE_TLS_CA_FILE: /certs/ca.crt
       # Solo http://localhost: en producción (HTTPS) tiene que ser true.
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       SMTP_HOST: ${SMTP_HOST:-}

@@ -1,10 +1,18 @@
 // globalSetup de `pnpm test`: recrea la base `latexweb_test` y le aplica las migraciones, y vacía el
 // bucket de test de MinIO. Los tests del server usan la base con TEST_DATABASE_URL.
 import pg from 'pg';
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { closeDb, createDb, migrateDb } from '../src/db';
 import { TEST_KEYS, testStorage } from './helpers';
 
-const ADMIN_URL = process.env.TEST_ADMIN_DATABASE_URL ?? 'postgresql://latexweb:latexweb@127.0.0.1:55432/latexweb';
+const localAdmin = new URL('postgresql://latexweb:latexweb@127.0.0.1:55432/latexweb');
+const localCa = fileURLToPath(new URL('../../secrets/postgres-tls/ca.crt', import.meta.url));
+if (existsSync(localCa)) {
+  localAdmin.searchParams.set('sslmode', 'verify-full');
+  localAdmin.searchParams.set('sslrootcert', localCa);
+}
+const ADMIN_URL = process.env.TEST_ADMIN_DATABASE_URL ?? localAdmin.toString();
 const TEST_DB = 'latexweb_test';
 const HINT = 'Levantar la infraestructura: docker compose up -d postgres redis minio';
 
@@ -13,7 +21,7 @@ export default async function setup(): Promise<void> {
   try {
     await admin.connect();
   } catch (error) {
-    throw new Error(`Postgres no responde en ${ADMIN_URL}. ${HINT}`, { cause: error });
+    throw new Error(`Postgres de tests no responde. ${HINT}`, { cause: error });
   }
   try {
     await admin.query(`DROP DATABASE IF EXISTS ${TEST_DB} WITH (FORCE)`);

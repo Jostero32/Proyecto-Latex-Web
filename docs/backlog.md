@@ -17,6 +17,7 @@ momento (CLAUDE.md, "Forma de trabajo"). Ordenado por prioridad dentro de cada s
 | media | compilación | **Sin límite de compilaciones por usuario:** solo hay un tope global de la cola (`COMPILE_MAX_QUEUED`); un usuario puede llenarla. Rate limit por usuario (cuotas, spec `cierre`). |
 | media | auditoría | **Volumen y retención de la bitácora:** cada update Yjs nuevo genera intención y resultado en PostgreSQL. Definir cuota de mutaciones por usuario, monitorizar espacio y acordar retención/particionado con el responsable antes de ampliar usuarios; la tabla no tiene purga automática. No borrar eventos pendientes sin comprobar su estado. |
 | media | colaboración | **Sin tope de conexiones WebSocket por usuario:** cada una puede abrir documentos de sus proyectos y ocupar memoria. Limitar por usuario e IP. |
+| baja | TLS PostgreSQL | Automatizar aviso/renovación del certificado interno antes de su caducidad anual; conservar CA y respaldos privados. El despliegue inicial deja el vencimiento documentado, sin renovación automática. |
 | baja | api | Swagger UI está encendido por defecto (`API_DOCS`): en despliegue, apagarlo o dejarlo detrás de auth (spec `cierre`). |
 | baja | proyectos | Un zip exportado de otro editor trae lo que dejó su compilación (`.aux`, `.bbl`, `.log`, `.synctex.gz`, `*-SAVE-ERROR`…): ocupa cuota y ensucia el árbol. Ignorarlo al importar, como `.git`. |
 | baja | web | El visor del PDF no tiene capa de texto ni enlaces: no se puede seleccionar texto ni seguir `\ref` o `\href` dentro del PDF. |

@@ -26,3 +26,6 @@ compiler/test/fixtures/**/*.pdf
 compiler/test/fixtures/malicioso/pwned-*.txt
 compiler/test/fixtures/malicioso/passwd-robado.txt
 
+
+# CA y claves TLS propias de cada despliegue
+/secrets/

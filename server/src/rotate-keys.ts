@@ -22,7 +22,7 @@ const show = (counts: VersionCounts) =>
 async function main(): Promise<void> {
   const config = loadConfig();
   const { current } = config.atRest.ring;
-  const db = createDb(config.databaseUrl, config.atRest);
+  const db = createDb(config.databaseUrl, config.atRest, config.databaseTls);
   const storage = createStorage(config.storage, config.atRest.ring);
   try {
     await migrateDb(db);
