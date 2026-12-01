@@ -1,5 +1,9 @@
 # Cobertura de la aplicación superior al 90 %
 
+Ampliación solicitada: alcanzar al menos 97 % global, conservando el alcance de fuentes y las tres A.
+Se añaden escenarios de rechazo y recuperación, pruebas del preview y del combinador LCOV para
+instrumentar también las herramientas propias. No se omiten ramas ni se sustituyen contadores.
+
 Objetivo: superar 90 % de cobertura global en SonarQube conservando A en seguridad, fiabilidad y
 mantenibilidad. Solo se analizan fuentes propias y configuración de despliegue; dependencias,
 bundles, informes y cachés quedan fuera. No se excluyen módulos propios por falta de pruebas.

@@ -15,3 +15,12 @@ it('exige credenciales de PostgreSQL y codifica caracteres reservados de la cont
   explicit.password = password;
   expect(loadConfig({ ...keys, DATABASE_URL: explicit.toString() }).databaseUrl).toBe(explicit.toString());
 });
+
+it('el esquema mantiene referencias con borrado en cascada e índices únicos de rutas y sesiones', async () => {
+  const { getTableConfig } = await import('drizzle-orm/pg-core'); const schema = await import('../src/schema');
+  const tables = [schema.privacyAcceptances, schema.sessions, schema.projectMembers, schema.files, schema.documents, schema.shareLinks, schema.compilations];
+  const configs = tables.map((table) => getTableConfig(table));
+  expect(configs.flatMap((config) => config.foreignKeys).every((key) => ['cascade', 'set null'].includes(key.onDelete!) && key.reference().foreignColumns.length > 0)).toBe(true);
+  expect(configs.flatMap((config) => config.indexes).map((index) => index.config.name)).toContain('files_project_path_key_idx');
+  expect(getTableConfig(schema.mutationAudit).foreignKeys).toHaveLength(0); expect(getTableConfig(schema.mutationAudit).indexes).toHaveLength(1);
+});

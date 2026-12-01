@@ -48,7 +48,7 @@ async function harness() {
   };
   const callback = (state: string, cookie: string, query = 'code=google-code') =>
     app.inject({ url: `/api/auth/google/callback?state=${state}&${query}`, headers: { cookie } });
-  return { app, start, callback, stored, exchange, loginWithGoogle, logout, expire: () => { clock = 600_001; } };
+  return { app, auth, states, start, callback, stored, exchange, loginWithGoogle, logout, expire: () => { clock = 600_001; } };
 }
 
 describe('flujo HTTP de Google', () => {
@@ -140,4 +140,14 @@ describe('flujo HTTP de Google', () => {
     expect((await app.inject('/api/auth/providers')).json()).toEqual({ google: false, emailInvitations: false });
     expect((await app.inject('/api/auth/google')).headers.location).toContain('google_unavailable');
   });
+});
+
+it('un fallo del almacén OAuth no inicia el flujo y el handoff exige sesión y firma válidas', async () => {
+  const h = await harness(); vi.spyOn(h.states, 'put').mockRejectedValueOnce(new Error('Redis no disponible'));
+  expect((await h.app.inject('/api/auth/google')).headers.location).toContain('google_failed');
+  for (const cookie of ['sid=new-session; __Host-pliego-channel=corrupto', `sid=new-session; __Host-pliego-channel=${h.app.signCookie('corto')}`, `__Host-pliego-channel=${h.app.signCookie('a'.repeat(43))}`, `sid=revocado; __Host-pliego-channel=${h.app.signCookie('a'.repeat(43))}`, `sid=new-session; __Host-pliego-channel=${h.app.signCookie('a'.repeat(43))}`]) {
+    const response = await h.app.inject({ method: 'POST', url: '/api/auth/google/session', headers: { origin: 'http://localhost:55173', cookie } }); expect(response.statusCode).toBe(204);
+  }
+  const linking = await h.start('?link=1', 'sid=old-session'); expect((await h.callback(linking.state, linking.cookie)).headers.location).toContain('google_expired');
+  expect(h.loginWithGoogle).not.toHaveBeenCalled();
 });

@@ -119,3 +119,45 @@ it('usa SyncTeX para ir del PDF al documento y señala líneas sin correspondenc
   state.inverse.mockReturnValue(null); fireEvent.click(screen.getByRole('button', { name: 'Ir al código' })); expect(screen.getByText('No encontramos el código de esa parte del PDF.')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Descargar PDF' })); expect(state.download).toHaveBeenCalledWith('/api/pdf', 'Tesis.pdf');
 });
+
+it('controla archivos vacíos, ausentes del documento compartido y binarios sin vista previa', async () => {
+  state.files = []; let view = renderAuthenticated(<EditorPage />, '/proyectos/p1'); await screen.findByText('Abrí un archivo del árbol para verlo acá.'); view.unmount();
+  state.files = [{ ...files[0]! }]; state.collab!.doc!.getMap('files').clear(); view = renderAuthenticated(<EditorPage />, '/proyectos/p1'); await screen.findByText('No encontramos el texto de este archivo'); view.unmount();
+  state.files = [{ ...files[0]!, kind: 'binary', path: 'main.tex' }]; view = renderAuthenticated(<EditorPage />, '/proyectos/p1'); await screen.findByText(/Vista previa no disponible/); view.unmount();
+  state.files = [{ ...files[0]!, kind: 'binary', path: 'main.png' }]; state.project!.mainFile = 'main.png'; state.preview = null;
+  renderAuthenticated(<EditorPage />, '/proyectos/p1'); expect(await screen.findByLabelText('Cargando la imagen')).toBeTruthy();
+});
+
+it.each(['sin-synctex', 'expired', 'unavailable', 'cargando'])('explica por qué SyncTeX aún no está disponible: %s', async (mode) => {
+  state.compiler!.pdf = { compilationId: 'c1', url: '/api/pdf', synctexUrl: mode === 'sin-synctex' ? null : '/api/synctex', mainFile: 'main.tex' };
+  if (mode === 'cargando') state.fetchApi.mockReturnValue(new Promise(() => {}));
+  else if (mode !== 'sin-synctex') state.fetchApi.mockRejectedValue(new ApiRequestError(410, mode, 'No disponible'));
+  const view = renderAuthenticated(<EditorPage />, '/proyectos/p1'); await screen.findByLabelText('Código de main.tex');
+  if (mode !== 'sin-synctex' && mode !== 'cargando') {
+    await waitFor(() => expect(view.client.getQueryState(['synctex', '/api/synctex'])!.status).toBe('error'));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  }
+  fireEvent.click(screen.getByLabelText('Ver en el PDF'));
+  expect(screen.getByText(mode === 'sin-synctex' ? 'Esta compilación no permite ubicar líneas en el PDF.' : mode === 'expired' ? 'La compilación venció: volvé a compilar.' : mode === 'cargando' ? 'Un momento: todavía estamos leyendo el PDF.' : 'No pudimos leer la ubicación del PDF.')).toBeTruthy();
+});
+
+it('coordina presencia, diagnósticos, tamaño de paneles y cierre de pestañas', async () => {
+  state.collab!.peers = Array.from({ length: 5 }, (_, index) => ({ userId: 'otro' + index, name: null, email: `otro${index}@example.com`, color: '#123456', fileId: index ? null : 'f2' }));
+  state.compiler!.compilation = { id: 'c1', projectId: 'p1', engine: 'pdflatex', mainFile: 'main.tex', status: 'error', createdAt: project.createdAt, diagnostics: [{ level: 'error', file: 'main.tex', line: 1, message: 'Undefined control sequence \\falla' }] };
+  renderAuthenticated(<EditorPage />, '/proyectos/p1'); await screen.findByLabelText('Código de main.tex');
+  for (const label of ['Ancho del árbol de archivos', 'Ancho del PDF']) fireEvent.keyDown(screen.getByRole('slider', { name: label }), { key: 'ArrowRight' });
+  act(() => state.hooks!.onFinish(state.compiler!.compilation!)); fireEvent.click(screen.getByRole('button', { name: /Undefined control sequence/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Abrir log' })); const log = screen.getByRole('dialog', { name: 'Log completo' }); fireEvent.click(within(log).getByLabelText('Cerrar'));
+  fireEvent.click(screen.getByRole('button', { name: 'Compartir' })); fireEvent.click(within(screen.getByRole('dialog', { name: 'Compartir' })).getByLabelText('Cerrar'));
+  fireEvent.click(screen.getByLabelText('Cerrar main.tex')); expect(screen.getByText('Abrí un archivo del árbol para verlo acá.')).toBeTruthy();
+});
+
+it('cierra ajustes, sube a la carpeta seleccionada y borra un proyecto solo tras confirmar', async () => {
+  const view = renderAuthenticated(<EditorPage />, '/proyectos/p1'); await screen.findByLabelText('Código de main.tex');
+  const input = view.container.querySelector<HTMLInputElement>('input[type=file]')!; const pick = vi.spyOn(input, 'click'); fireEvent.click(screen.getByLabelText('Subir archivos')); expect(pick).toHaveBeenCalled();
+  const folder = screen.getByRole('button', { name: 'capitulo' }); const incoming = new File(['texto'], 'drop.tex'); fireEvent.dragOver(folder, { dataTransfer: { types: ['Files'], files: [incoming] } }); fireEvent.drop(screen.getByRole('navigation'), { dataTransfer: { files: [incoming] } }); await screen.findByTitle('capitulo/drop.tex');
+  fireEvent.click(screen.getByLabelText('Acciones de intro.tex')); fireEvent.click(screen.getByRole('menuitem', { name: 'Usar como principal' })); await waitFor(() => expect(state.api).toHaveBeenCalledWith('/projects/p1', { method: 'PATCH', json: { mainFile: 'capitulo/intro.tex' } }));
+  fireEvent.click(screen.getByLabelText('Menú del proyecto')); fireEvent.click(screen.getByRole('menuitem', { name: 'Descargar como zip' })); expect(state.download).toHaveBeenCalledWith('/api/projects/p1/export');
+  fireEvent.click(screen.getByLabelText('Menú del proyecto')); fireEvent.click(screen.getByRole('menuitem', { name: 'Ajustes del proyecto' })); fireEvent.click(within(screen.getByRole('dialog', { name: 'Ajustes del proyecto' })).getByRole('button', { name: 'Cancelar' }));
+  fireEvent.click(screen.getByLabelText('Menú del proyecto')); fireEvent.click(screen.getByRole('menuitem', { name: 'Borrar proyecto…' })); const confirm = screen.getByRole('dialog', { name: '¿Borrar el proyecto?' }); fireEvent.change(within(confirm).getByLabelText('Escribí el nombre para confirmar'), { target: { value: 'Tesis' } }); fireEvent.click(within(confirm).getByRole('button', { name: 'Borrar proyecto' })); await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/'));
+});

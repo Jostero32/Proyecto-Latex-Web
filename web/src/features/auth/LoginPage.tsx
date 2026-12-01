@@ -35,6 +35,7 @@ const GOOGLE_ERRORS: Record<string, FormError> = {
   google_account_conflict: { title: 'No se pudo vincular esa cuenta', text: 'Elegí la cuenta de Google con el mismo email de Pliego. Una cuenta de Google solo puede vincularse una vez.' },
 };
 
+
 function describe(error: unknown): FormError {
   if (isApiError(error, 'email_taken')) {
     return { title: 'Ese email ya tiene una cuenta', text: 'Si es tuyo, entrá con tu contraseña.', field: 'email', fieldText: 'Ya hay una cuenta con este email.' };

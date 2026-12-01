@@ -56,7 +56,7 @@ export function Menu({ items, trigger, align = 'right', width = 220, heading, op
       if (!root.current?.contains(event.target as Node)) setOpen(false);
     };
     const onScroll = (event: Event) => {
-      if (!list.current?.contains(event.target as Node)) setOpen(false);
+      if (!(event.target instanceof Node) || !list.current?.contains(event.target)) setOpen(false);
     };
     document.addEventListener('pointerdown', onPointer);
     window.addEventListener('scroll', onScroll, true);

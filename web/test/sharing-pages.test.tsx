@@ -65,3 +65,13 @@ it('no acepta invitaciones sin sesión o sin el aviso vigente', async () => {
   mock.hasSession = true; mock.me = null; const view = renderApp(<JoinPage />, '/unirse/token'); expect(screen.getByRole('link', { name: 'Entrar para unirme' }).getAttribute('href')).toContain('volver=%2Funirse%2Ftoken'); view.unmount();
   mock.me = { ...user, privacy: null }; renderApp(<JoinPage />, '/unirse/token'); await waitFor(() => expect(screen.getByTestId('location').textContent).toContain('/privacidad/aceptar'));
 });
+
+it('mejora el rol al aceptar y conserva la invitación cuando la aceptación falla', async () => {
+  mock.api.mockImplementation(async (path: string) => {
+    if (path.endsWith('/join')) throw new ApiRequestError(503, 'unavailable', 'Reintenta');
+    if (path === '/auth/providers') return { google: true };
+    return { preview: { projectId: 'p1', projectName: 'Tesis', ownerName: null, role: 'editor', currentRole: 'viewer' } };
+  });
+  renderApp(<JoinPage />, '/unirse/token'); await screen.findByText('Pasás a Editor'); fireEvent.click(screen.getByRole('button', { name: 'Unirme al proyecto' }));
+  expect(await screen.findByText('No pudimos unirte')).toBeTruthy(); expect(screen.getByTestId('location').textContent).toBe('/unirse/token');
+});

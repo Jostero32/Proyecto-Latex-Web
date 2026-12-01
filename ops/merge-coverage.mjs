@@ -11,7 +11,8 @@ for (const app of ['server', 'compiler', 'shared', 'web']) {
     if (!line.startsWith('SF:')) return line;
     const source = line.slice(3);
     const path = relative(root, isAbsolute(source) ? source : resolve(root, app, source)).replaceAll('\\', '/');
-    if (!path.startsWith(`${app}/src/`)) throw new Error(`Fuente ajena al paquete ${app}: ${path}`);
+    const ownTool = app === 'web' && ['web/vite.config.ts', 'web/preview-config.ts', 'ops/merge-coverage.mjs'].includes(path);
+    if (!path.startsWith(`${app}/src/`) && !ownTool) throw new Error(`Fuente ajena al paquete ${app}: ${path}`);
     return `SF:${path}`;
   }).join('\n'));
 }

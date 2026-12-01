@@ -105,3 +105,12 @@ describe('invitaciones vinculadas al correo', () => {
     expect(messages).toHaveLength(10);
   });
 });
+
+it('no envía correos con plazos inválidos ni abre una invitación usada', async () => {
+  for (const expiresInDays of [0, 366, 1.5, 'mañana']) {
+    expect((await request(owner, 'POST', invited(), { email: 'guest@gmail.com', role: 'viewer', expiresInDays })).statusCode).toBe(400);
+  }
+  expect(messages).toHaveLength(0);
+  await invite(); const path = sharePath(); const guest = await auth.loginWithGoogle({ subject: 'guest-final', email: 'guest@gmail.com' });
+  expect((await request(guest, 'POST', `${path}/join`)).statusCode).toBe(200); expect((await request(guest, 'GET', path)).statusCode).toBe(404);
+});

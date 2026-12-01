@@ -10,5 +10,6 @@
 !web/index.html
 !web/tsconfig.json
 !web/vite.config.ts
+!web/preview-config.ts
 !web/src
 !web/public

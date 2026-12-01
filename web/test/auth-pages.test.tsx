@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { fireEvent, screen, waitFor } from '@testing-library/react';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { bytesToBase64Url, randomBytes } from '@latexweb/shared';
 import { LoginPage } from '../src/features/auth/LoginPage';
 import { PrivacyAcceptancePage, PrivacyPage } from '../src/features/auth/PrivacyPage';
@@ -88,4 +88,30 @@ it('la página de aceptación redirige sin sesión y evita bucles cuando el avis
   let view = renderApp(<PrivacyAcceptancePage />); await waitFor(() => expect(screen.getByTestId('location').textContent).toContain('/entrar')); view.unmount();
   state.me.data = user; view = renderApp(<PrivacyAcceptancePage />, '/privacidad/aceptar?volver=/privacidad/aceptar'); await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/')); view.unmount();
   renderApp(<LoginPage />, '/entrar?volver=/proyectos/p1'); await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/proyectos/p1'));
+});
+
+it('privacidad distingue carga, error de red y aceptación rechazada sin dar acceso', async () => {
+  state.me.isPending = true; let view = renderApp(<PrivacyAcceptancePage />); expect(screen.getByLabelText('Cargando')).toBeTruthy(); view.unmount();
+  state.me.isPending = false; state.me.isError = true; state.me.error = new ApiRequestError(503, 'unavailable', 'Sin conexión'); view = renderApp(<PrivacyAcceptancePage />); fireEvent.click(screen.getByRole('button', { name: 'Reintentar' })); expect(state.me.refetch).toHaveBeenCalled(); view.unmount();
+  state.me.isError = false; state.me.data = { ...user, privacy: null }; state.api.mockRejectedValue(new ApiRequestError(503, 'unavailable', 'Reintenta'));
+  renderApp(<PrivacyAcceptancePage />); fireEvent.click(screen.getByRole('checkbox')); fireEvent.click(screen.getByRole('button', { name: 'Aceptar y continuar' })); await screen.findByText('No se pudo guardar la aceptación');
+  fireEvent.click(screen.getByRole('button', { name: 'No aceptar y cerrar sesión' })); await screen.findByText('No se pudo cerrar la sesión');
+  expect(screen.getByTestId('location').textContent).toBe('/');
+});
+
+it('un 429 sin Retry-After aplica la pausa por defecto y no vuelve a enviar mientras está bloqueado', async () => {
+  state.api.mockImplementation(async (path: string) => { if (path === '/auth/providers') return { google: true }; throw new ApiRequestError(429, 'rate_limited', 'Pausa'); });
+  const view = renderApp(<LoginPage />, '/entrar?modo=entrar'); fill(); fireEvent.submit(view.container.querySelector('form')!); await screen.findByRole('button', { name: 'Esperá para reintentar' });
+  const count = state.api.mock.calls.length; fireEvent.submit(view.container.querySelector('form')!); expect(state.api).toHaveBeenCalledTimes(count); expect(screen.getByRole('alert').textContent).toContain('15 minutos'); view.unmount();
+});
+
+
+afterEach(() => vi.unstubAllGlobals());
+it('el botón de Google conserva el destino interno y las pestañas de modo permiten volver al formulario', async () => {
+  const assign = vi.fn(); const actual = window;
+  vi.stubGlobal('window', new Proxy(actual, { get: (target, key) => key === 'location' ? { assign } : Reflect.get(target, key, target) }));
+  renderApp(<LoginPage />, '/entrar?volver=/proyectos/p1');
+  fireEvent.click(await screen.findByRole('button', { name: 'Continuar con Google' })); expect(assign).toHaveBeenCalledWith(expect.stringContaining('volver=%2Fproyectos%2Fp1'));
+  fireEvent.click(screen.getByRole('button', { name: 'Entrar', exact: true })); expect(screen.queryByLabelText(/Nombre/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Crear cuenta', exact: true })); expect(screen.getByLabelText(/Nombre/)).toBeTruthy();
 });

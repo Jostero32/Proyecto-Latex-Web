@@ -88,3 +88,24 @@ it.each([false, true])('el ancho respeta teclado, límites y arrastre; panel der
   await pointer('pointermove', 300);
   expect(changed).not.toHaveBeenCalled();
 });
+
+it('el menú contextual conserva el foco, recorre hacia atrás y se cierra al desplazar fuera', async () => {
+  const container = await mount(<Menu align="left" items={[{ label: 'Primero' }, { label: 'Segundo' }]} trigger={(props) => <button {...props}>Abrir</button>} />);
+  const open = container.querySelector('button')!; await act(async () => open.click());
+  const list = container.querySelector<HTMLElement>('[role=menu]')!;
+  await act(async () => list.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })));
+  expect(document.activeElement?.textContent).toBe('Segundo');
+  await act(async () => list.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))); expect(container.querySelector('[role=menu]')).not.toBeNull();
+  await act(async () => list.dispatchEvent(new Event('scroll', { bubbles: true }))); expect(container.querySelector('[role=menu]')).not.toBeNull();
+  await act(async () => window.dispatchEvent(new Event('resize'))); expect(container.querySelector('[role=menu]')).toBeNull();
+  await act(async () => open.click()); await act(async () => document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))); expect(container.querySelector('[role=menu]')).toBeNull();
+});
+
+it('Escape cancela el renombrado sin guardar cambios y un lector nunca recibe ese campo', async () => {
+  const renamed = vi.fn(); const props = { name: 'Tesis', role: 'owner' as const, connection: 'guardado' as const, presence: [], onRename: renamed, onShare: vi.fn(), onSettings: vi.fn(), onDelete: vi.fn(), onDownload: vi.fn() };
+  const container = await mount(<MemoryRouter><TopBar {...props} /></MemoryRouter>);
+  await act(async () => container.querySelector<HTMLButtonElement>('[title="Renombrar proyecto"]')!.click());
+  const input = container.querySelector('input')!; await act(async () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  expect(container.querySelector('input')).toBeNull(); expect(renamed).not.toHaveBeenCalled();
+  await act(async () => root!.render(<MemoryRouter><TopBar {...props} role="viewer" /></MemoryRouter>)); expect(container.querySelector('[title="Renombrar proyecto"]')).toBeNull();
+});

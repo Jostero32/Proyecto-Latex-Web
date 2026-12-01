@@ -163,6 +163,7 @@ function Editor({ project, files }: { project: ProjectSummary; files: ProjectFil
     gcTime: 60_000,
     queryFn: async ({ signal }) => (pdf?.synctexUrl ? loadSynctex(await fetchApi(pdf.synctexUrl, signal)) : ''),
   });
+  const { isError: synctexFailed, error: synctexError } = synctexText;
   const filePaths = useMemo(() => files.map((f) => f.path), [files]);
   const sync = useMemo(
     () => (synctexText.data && pdf ? parseSynctex(synctexText.data, filePaths, pdf.mainFile) : null),
@@ -182,8 +183,8 @@ function Editor({ project, files }: { project: ProjectSummary; files: ProjectFil
     if (!pdf) return setPdfMessage('Compilá primero para ver la línea en el PDF.');
     if (!sync) {
       return setPdfMessage(
-        synctexText.isError
-          ? isApiError(synctexText.error, 'expired')
+        synctexFailed
+          ? isApiError(synctexError, 'expired')
             ? 'La compilación venció: volvé a compilar.'
             : 'No pudimos leer la ubicación del PDF.'
           : pdf.synctexUrl

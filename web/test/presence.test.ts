@@ -23,3 +23,8 @@ describe('presencia sin CSS controlado por el cliente', () => {
     doc.destroy();
   });
 });
+
+it('una posición sin documento o con un cuerpo ajeno no se resuelve como cursor', () => {
+  const text = new Y.Text(); expect(remoteSelection(text, {})).toBeNull(); const doc = new Y.Doc(); const integrated = doc.getText('texto');
+  expect(remoteSelection(integrated, null)).toBeNull(); expect(remoteSelection(integrated, 'cursor')).toBeNull(); doc.destroy();
+});

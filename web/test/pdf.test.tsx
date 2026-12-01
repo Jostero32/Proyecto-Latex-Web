@@ -81,3 +81,19 @@ it.each([
   else expect(screen.getAllByText(/PDF|compilar|compilación/i).length).toBeGreaterThan(0);
   for (const button of screen.queryAllByRole('button', { name: /Ver problemas|Ver log$/ })) fireEvent.click(button);
 });
+
+it('marca SyncTeX, conserva el PDF atenuado tras un fallo y deshabilita la navegación al código', async () => {
+  const props = { ...base(), pdfUrl: '/api/pdf', highlight: { key: 1, rects: [{ page: 1, x: 10, y: 20, width: 30, height: 8 }] } };
+  const view = render(<PdfPane {...props} />); await screen.findByRole('img', { name: 'Página 1 de 2' });
+  await waitFor(() => expect(view.container.querySelector('.outline-2')).not.toBeNull());
+  view.rerender(<PdfPane {...props} canSync={false} result={{ status: 'failed', hasPdf: false, errorCount: 0, durationMs: 0, pdfTooLarge: false }} />);
+  fireEvent.click(screen.getByRole('img', { name: 'Página 1 de 2' })); expect(props.onPoint).not.toHaveBeenCalled(); expect(view.container.querySelector('.opacity-\\[0\\.42\\]')).not.toBeNull();
+  for (let index = 0; index < 12; index++) fireEvent.click(screen.getByLabelText('Alejar')); expect((screen.getByLabelText('Alejar') as HTMLButtonElement).disabled).toBe(true);
+  for (let index = 0; index < 20; index++) fireEvent.click(screen.getByLabelText('Acercar')); expect((screen.getByLabelText('Acercar') as HTMLButtonElement).disabled).toBe(true);
+});
+
+it('el panel explica una descarga fallida y no confunde un PDF pendiente con uno inexistente', async () => {
+  mock.fetch.mockRejectedValue(new Error('red')); const view = render(<PdfPane {...base()} pdfUrl="/api/pdf" />);
+  expect(await screen.findByText('No se pudo mostrar el PDF')).toBeTruthy(); view.unmount();
+  mock.fetch.mockReturnValue(new Promise(() => {})); render(<PdfPane {...base()} pdfUrl="/api/pendiente" />); expect(screen.getByText('Abriendo el PDF…')).toBeTruthy();
+});

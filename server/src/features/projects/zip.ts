@@ -118,6 +118,8 @@ export interface ZipItem {
 /** Arma el zip en streaming: los binarios se piden a S3 de a uno, cuando el zip llega a ellos. */
 export function writeZip(items: readonly ZipItem[]): Readable {
   const zip = new yazl.ZipFile();
+  const output = zip.outputStream as Readable;
+  zip.on('error', (error: Error) => output.destroy(error));
   for (const item of items) {
     const content = item.content;
     if (Buffer.isBuffer(content)) zip.addBuffer(content, item.path);
@@ -126,5 +128,5 @@ export function writeZip(items: readonly ZipItem[]): Readable {
     });
   }
   zip.end();
-  return zip.outputStream as Readable;
+  return output;
 }

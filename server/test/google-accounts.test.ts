@@ -39,3 +39,13 @@ describe('cuentas Google persistidas', () => {
     await expect(auth.loginWithGoogle({ ...identity, subject: 'replacement-id' }, local.user.id)).rejects.toMatchObject({ code: 'google_account_conflict' });
   });
 });
+
+it('rechaza identidades inválidas y vinculación a cuentas inexistentes; no usa nombres de control del proveedor', async () => {
+  await expect(auth.loginWithGoogle({ subject: '', email: 'a@gmail.com' })).rejects.toMatchObject({ code: 'invalid_credentials' });
+  await expect(auth.loginWithGoogle({ subject: 'valid', email: 'inválido' })).rejects.toMatchObject({ code: 'invalid_credentials' });
+  await expect(auth.loginWithGoogle({ subject: 'valid', email: 'a@gmail.com' }, '11111111-1111-4111-8111-111111111111')).rejects.toMatchObject({ code: 'google_account_conflict' });
+  const unsafe = await auth.loginWithGoogle({ subject: 'unsafe-name', email: 'a@gmail.com', name: 'nombre\u202e' }); expect(unsafe.user.name).toBeNull();
+  const blank = await auth.loginWithGoogle({ subject: 'blank-name', email: 'b@gmail.com', name: '   ' }); expect(blank.user.name).toBeNull();
+  await expect(auth.acceptPrivacy('11111111-1111-4111-8111-111111111111', { accepted: true, version: (await import('@latexweb/shared')).PRIVACY_NOTICE.version })).rejects.toMatchObject({ code: 'invalid_credentials' });
+  await expect(auth.getSession('')).resolves.toBeNull(); await expect(auth.logout('')).resolves.toBeUndefined();
+});

@@ -66,3 +66,9 @@ it('un fallo de configuración se registra y detiene el arranque', async () => {
   fake.load.mockImplementation(() => { throw new Error('configuración inválida'); });
   await import('../src/index'); await vi.dynamicImportSettled(); expect(fake.listen).not.toHaveBeenCalled(); expect(fake.exit).toHaveBeenCalledWith(1);
 });
+
+it('la CLI de rotación cierra recursos y registra el error si falla una operación', async () => {
+  fake.rows.mockRejectedValueOnce(new Error('base indisponible'));
+  await import('../src/rotate-keys'); await vi.dynamicImportSettled();
+  expect(fake.dbClose).toHaveBeenCalledOnce(); expect(fake.storageClose).toHaveBeenCalledOnce(); expect(fake.exit).toHaveBeenCalledWith(1); expect(console.error).toHaveBeenCalledWith('[rotate-keys] falló:', 'base indisponible');
+});

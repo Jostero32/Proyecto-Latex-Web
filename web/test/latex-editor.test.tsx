@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { createRef } from 'react';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { EditorState, EditorSelection } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { Awareness } from 'y-protocols/awareness';
@@ -34,6 +34,7 @@ it('el editor real guarda en Yjs, aplica permisos, marca errores y muestra prese
   const view = EditorView.findFromDOM(rendered.container.querySelector('.cm-editor')!)!;
   expect(screen.getByLabelText('Código de main.tex')).toBeTruthy();
   act(() => view.dispatch({ changes: { from: 0, insert: 'nuevo ' }, selection: { anchor: 6 } })); expect(text.toString()).toContain('nuevo hola'); expect(cursor).toHaveBeenCalled();
+  act(() => ref.current!.focus()); fireEvent.keyDown(view.contentDOM, { key: 'b', ctrlKey: true }); fireEvent.keyDown(view.contentDOM, { key: 'i', ctrlKey: true });
   act(() => ref.current!.format('bold')); expect(text.toString()).toContain('\\textbf{}');
   rendered.rerender(<LatexEditor {...props} jump={{ line: 2, key: 1 }} />); expect(view.state.selection.main.head).toBe(view.state.doc.line(2).from);
   expect(rendered.container.querySelector('.cm-error-token')?.textContent).toBe('\\falla');
@@ -43,4 +44,22 @@ it('el editor real guarda en Yjs, aplica permisos, marca errores y muestra prese
   act(() => { view.focus(); view.dispatch({ selection: { anchor: 1 } }); });
   rendered.rerender(<LatexEditor {...props} readOnly jump={{ line: 999, key: 2 }} />); expect(view.state.readOnly).toBe(true); const before = text.toString(); act(() => ref.current!.format('italic' as FormatAction)); expect(text.toString()).toBe(before);
   rendered.unmount(); awareness.destroy(); doc.destroy();
+});
+
+it('el editor descarta presencia inválida y actualiza cursores invertidos sin insertar HTML', async () => {
+  Range.prototype.getBoundingClientRect = () => new DOMRect(); Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+  const meta = document.createElement('meta'); meta.name = 'csp-nonce'; meta.content = 'nonce-de-prueba'; document.head.append(meta);
+  const doc = new Y.Doc(); const text = doc.getText('texto'); text.insert(0, 'hola'); const awareness = new Awareness(doc); awareness.setLocalState(null);
+  const view = render(<LatexEditor text={text} awareness={awareness} readOnly={false} errors={new Map()} jump={null} onCursor={vi.fn()} label="Texto compartido" />);
+  const cursor = (anchor: number, head: number) => ({ anchor: Y.createRelativePositionFromTypeIndex(text, anchor), head: Y.createRelativePositionFromTypeIndex(text, head) });
+  await act(async () => {
+    awareness.getStates().set(20, { cursor: cursor(3, 1) }); awareness.getStates().set(21, { cursor: null });
+    awareness.emit('change', [{ added: [20, 21], updated: [], removed: [] }, 'test']);
+    awareness.emit('change', [{ added: [], updated: [20], removed: [] }, 'test']);
+  });
+  expect(view.container.querySelector('.cm-ySelectionInfo')?.textContent).toBe('Colaborador');
+  await act(async () => { awareness.getStates().set(20, { cursor: cursor(2, 2), user: { name: 'Otro', color: 'CSS inválido' } }); awareness.emit('change', [{ added: [], updated: [20], removed: [] }, 'test']); });
+  expect(view.container.querySelector('.cm-ySelectionInfo')?.textContent).toBe('Otro');
+  await act(async () => { awareness.emit('change', [{ added: [], updated: [20], removed: [] }, 'test']); view.unmount(); });
+  awareness.destroy(); doc.destroy(); meta.remove();
 });

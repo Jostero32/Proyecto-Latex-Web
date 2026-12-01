@@ -77,3 +77,15 @@ describe('parseBlg', () => {
     ]);
   });
 });
+
+it('informa errores y avisos sin contexto y recupera el archivo padre al cerrar uno de TeX Live', () => {
+  const log = '(./main.tex\n(/usr/share/article.cls\nLaTeX Warning: sin línea.\n)\n(nota sin archivo)\nClass memoir Warning: cuidado\n(memoir) continuación\n! error sin ubicación\n! ==> Fatal error occurred\nUnderfull \\vbox (badness 10000) detected at line 4\nOverfull \\hbox sin ubicación\n)';
+  const result = parseLatexLog(log);
+  expect(result).toContainEqual({ file: 'main.tex', line: null, level: 'error', message: 'error sin ubicación' });
+  expect(result).toContainEqual({ file: 'main.tex', line: null, level: 'warning', message: 'memoir: cuidado continuación' });
+  expect(result).toContainEqual({ file: 'main.tex', line: 4, level: 'info', message: 'Underfull \\vbox (badness 10000)' });
+  expect(parseLatexLog('! error sin archivo')[0]?.file).toBeNull();
+  expect(parseBlg('---line 4 of file refs.bib')[0]?.message).toBe('Error de BibTeX');
+  expect(parseBlg('mensaje previo\n---line 4 of file refs.bib')[0]?.message).toBe('mensaje previo');
+  expect(parseBlg('ERROR - sin línea')[0]?.line).toBeNull(); expect(projectPath('')).toBeNull();
+});

@@ -71,3 +71,23 @@ it('importa por arrastre y no acepta un drop sin archivos', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Importar' })); await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/proyectos/p1'));
   expect(view.container.querySelector('input[type=file]')).toBeNull();
 });
+
+it('abre y cancela importar y renombrar, y presenta un borrado fallido sin quitar el proyecto', async () => {
+  mock.api.mockImplementation(async (path: string, options?: { method?: string }) => {
+    if (path === '/auth/providers') return { google: false };
+    if (options?.method === 'DELETE') throw new ApiRequestError(503, 'unavailable', 'Borrado rechazado');
+    return { projects: [project], project };
+  });
+  renderAuthenticated(<ProjectsPage />); await screen.findByRole('link', { name: 'Tesis' }); expect(screen.getByText(/1 proyecto,/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Importar zip' })); fireEvent.click(within(screen.getByRole('dialog', { name: 'Importar un zip' })).getByRole('button', { name: 'Cancelar' }));
+  fireEvent.click(screen.getByLabelText('Más acciones para Tesis')); fireEvent.click(screen.getByRole('menuitem', { name: 'Descargar como zip' })); expect(mock.download).toHaveBeenCalledWith('/api/projects/p1/export');
+  fireEvent.click(screen.getByLabelText('Más acciones para Tesis')); fireEvent.click(screen.getByRole('menuitem', { name: 'Renombrar' })); fireEvent.click(within(screen.getByRole('dialog', { name: 'Renombrar proyecto' })).getByRole('button', { name: 'Cancelar' }));
+  fireEvent.click(screen.getByLabelText('Más acciones para Tesis')); fireEvent.click(screen.getByRole('menuitem', { name: 'Borrar proyecto…' })); fireEvent.click(within(screen.getByRole('dialog', { name: '¿Borrar el proyecto?' })).getByRole('button', { name: 'Cancelar' }));
+  fireEvent.click(screen.getByLabelText('Más acciones para Tesis')); fireEvent.click(screen.getByRole('menuitem', { name: 'Borrar proyecto…' })); const dialog = screen.getByRole('dialog', { name: '¿Borrar el proyecto?' }); fireEvent.change(within(dialog).getByLabelText('Escribí el nombre para confirmar'), { target: { value: 'Tesis' } }); fireEvent.click(within(dialog).getByRole('button', { name: 'Borrar proyecto' }));
+  await screen.findByText('No pudimos borrar el proyecto'); expect(screen.getByRole('link', { name: 'Tesis' })).toBeTruthy();
+});
+
+it('la importación abre el selector y permite cancelarlo sin crear archivos', () => {
+  const view = renderApp(<ImportZipDialog open onClose={vi.fn()} />); const input = view.container.querySelector<HTMLInputElement>('input[type=file]')!; const click = vi.spyOn(input, 'click');
+  fireEvent.click(screen.getByRole('button', { name: /Arrastrá el .zip/ })); expect(click).toHaveBeenCalledOnce(); fireEvent.change(input, { target: { files: [] } }); expect((screen.getByRole('button', { name: 'Importar' }) as HTMLButtonElement).disabled).toBe(true);
+});

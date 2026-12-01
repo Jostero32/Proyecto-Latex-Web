@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen } from '@testing-library/react';
+import { createEvent, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { NewFileDialog, RenameFileDialog, FileSearchDialog, SettingsDialog, LogDialog } from '../src/features/editor/EditorDialogs';
 import { FileTree } from '../src/features/editor/FileTree';
@@ -72,4 +72,15 @@ it('los problemas filtran sin perder el índice original y enlazan a la línea c
   view.rerender(<ProblemsPanel {...props} diagnostics={null} />); expect(screen.getByText('Todavía no compilaste este proyecto.')).toBeTruthy();
   view.rerender(<ProblemsPanel {...props} open={false} />); fireEvent.click(screen.getByRole('button', { name: /Problemas/ })); expect(toggle).toHaveBeenCalled();
   view.rerender(<ProblemsPanel {...props} diagnostics={[]} open={false} cursor={null} />); expect(screen.getByText('Sin problemas en la última compilación.')).toBeTruthy();
+});
+
+it('la vista previa de imágenes, los atajos y el arrastre respetan el permiso de edición', () => {
+  const actions = { onOpen: vi.fn(), onHide: vi.fn(), onSearch: vi.fn(), onNewFile: vi.fn(), onPickFiles: vi.fn(), onDropFiles: vi.fn(), onRename: vi.fn(), onDelete: vi.fn(), onSetMain: vi.fn() };
+  const props = { nodes: buildTree(files), activePath: null, mainFile: 'main.tex', canEdit: true, uploading: false, fileUrl: () => '/api/imagen', ...actions };
+  const view = render(<FileTree {...props} />); const image = screen.getByTitle('figuras/mapa.png');
+  fireEvent.mouseEnter(image); expect(view.container.querySelector('img')!.getAttribute('src')).toBe('blob:imagen'); fireEvent.mouseLeave(image);
+  mock.useObjectUrl.mockReturnValue(null); fireEvent.focus(image); expect(view.container.querySelector('img')).toBeNull(); fireEvent.blur(image);
+  const text = screen.getByTitle('main.tex'); fireEvent.keyDown(text, { key: 'F2' }); fireEvent.keyDown(text, { key: 'Delete' }); expect(actions.onRename).toHaveBeenCalled(); expect(actions.onDelete).toHaveBeenCalled();
+  const nav = screen.getByRole('navigation'); fireEvent.dragOver(nav, { dataTransfer: { types: ['Files'] } }); expect(screen.getByText('Soltá para subir a la raíz.')).toBeTruthy(); const leave = createEvent.dragLeave(nav); Object.defineProperty(leave, 'relatedTarget', { value: text }); fireEvent(nav, leave); expect(screen.getByText('Soltá para subir a la raíz.')).toBeTruthy(); fireEvent.dragLeave(nav, { relatedTarget: null });
+  view.rerender(<FileTree {...props} canEdit={false} />); actions.onDelete.mockClear(); actions.onRename.mockClear(); fireEvent.keyDown(text, { key: 'Delete' }); fireEvent.keyDown(text, { key: 'F2' }); fireEvent.dragOver(nav, { dataTransfer: { types: ['text/plain'] } }); fireEvent.drop(nav, { dataTransfer: { files: [new File(['a'], 'a.tex')] } }); expect(actions.onDelete).not.toHaveBeenCalled(); expect(actions.onRename).not.toHaveBeenCalled(); expect(actions.onDropFiles).not.toHaveBeenCalled();
 });
