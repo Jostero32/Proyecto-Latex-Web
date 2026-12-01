@@ -1,5 +1,5 @@
 // Configuración de server. Único lugar donde se lee process.env (ver CLAUDE.md).
-import { ConfigError, envPositiveInteger, type Env } from '@latexweb/shared';
+import { ConfigError, envPositiveInteger, isSimpleEmail, type Env } from '@latexweb/shared';
 import { GOOGLE_CALLBACK, type GoogleConfig } from './features/auth/google';
 import { envKey, envKeyRing } from '@latexweb/shared';
 import type { DatabaseTlsConfig } from './db';
@@ -49,7 +49,7 @@ export function loadConfig(env: Env = process.env): ServerConfig {
     host: env.SERVER_HOST === undefined || env.SERVER_HOST === '' ? '127.0.0.1' : env.SERVER_HOST,
     port: envPositiveInteger(env, 'SERVER_PORT', 53000),
     redisUrl: env.REDIS_URL ?? 'redis://127.0.0.1:56379',
-    databaseUrl: env.DATABASE_URL ?? 'postgresql://latexweb:latexweb@127.0.0.1:55432/latexweb',
+    databaseUrl: databaseUrl(env),
     ...(env.DATABASE_TLS_CA_FILE?.trim() ? { databaseTls: { caFile: env.DATABASE_TLS_CA_FILE.trim() } } : {}),
     cookieSecure: env.COOKIE_SECURE === 'true',
     requestTimeoutMs: envPositiveInteger(env, 'SERVER_REQUEST_TIMEOUT_MS', 120_000),
@@ -111,11 +111,23 @@ function mailConfig(env: Env, google: GoogleConfig | undefined): ServerConfig['m
   if (!host || !user || !password || !from || !google) {
     throw new ConfigError('Invitaciones requieren Google configurado y SMTP_HOST, SMTP_USER, SMTP_PASSWORD, SMTP_FROM');
   }
-  if (/[\r\n]/.test(host + user + from) || !/^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/.test(from)) {
+  if (/[\r\n]/.test(host + user + from) || !isSimpleEmail(from)) {
     throw new ConfigError('SMTP_FROM debe ser una dirección de correo y SMTP no admite saltos de línea');
   }
   if (env.SMTP_SSL && !['true', 'false'].includes(env.SMTP_SSL)) throw new ConfigError('SMTP_SSL debe ser true o false');
   const port = envPositiveInteger(env, 'SMTP_PORT', env.SMTP_SSL === 'true' ? 465 : 587);
   if (port > 65535) throw new ConfigError('SMTP_PORT fuera de rango');
   return { smtp: { host, port, secure: env.SMTP_SSL === 'true', user, password, from }, publicUrl: new URL(google.redirectUri).origin };
+}
+
+/** Usa la URL explícita o construye la conexión local sin contraseñas incrustadas. */
+function databaseUrl(env: Env): string {
+  if (env.DATABASE_URL?.trim()) return env.DATABASE_URL;
+  if (!env.POSTGRES_PASSWORD) throw new ConfigError('Falta DATABASE_URL o POSTGRES_PASSWORD (ver .env.example)');
+  const url = new URL('postgresql://127.0.0.1:55432/latexweb');
+  url.username = env.POSTGRES_USER || 'latexweb';
+  url.password = env.POSTGRES_PASSWORD;
+  url.port = String(envPositiveInteger(env, 'POSTGRES_PORT', 55432));
+  url.pathname = '/' + (env.POSTGRES_DB || 'latexweb');
+  return url.toString();
 }

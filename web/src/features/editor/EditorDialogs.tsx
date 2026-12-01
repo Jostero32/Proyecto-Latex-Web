@@ -71,6 +71,7 @@ export function SettingsDialog({ open, onClose, name, isOwner, mainFile, engine,
         {(Object.keys(ENGINE_LABELS) as Engine[]).map((value) => (
           <label
             key={value}
+            aria-label={ENGINE_LABELS[value]}
             className={`flex cursor-pointer items-start gap-3 rounded-lg border-[1.5px] p-3 ${chosen === value ? 'border-accent bg-accent-soft/50' : 'border-border'}`}
           >
             <input type="radio" name="engine" value={value} checked={chosen === value} onChange={() => setChosen(value)} className="mt-1 accent-[var(--c-accent)]" />

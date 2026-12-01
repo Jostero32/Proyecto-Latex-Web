@@ -16,6 +16,7 @@ export default defineConfig(({ mode }) =>
         test: {
           include: ['test/**/*.test.ts'],
           exclude: ['**/node_modules/**', 'test/compile*.test.ts'],
+          coverage: { provider: 'v8', reporter: ['text-summary', 'lcov'], include: ['src/**/*.ts'] },
         },
       },
 );

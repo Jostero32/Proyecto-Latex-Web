@@ -3,6 +3,15 @@
 
 type Hint = (match: RegExpMatchArray, message: string) => string;
 
+/** Identifica el paquete o comando que se debe subrayar sin expresiones con backtracking. */
+export function latexCulprit(message: string): string | undefined {
+  for (const part of message.split("'")) {
+    const start = part.lastIndexOf('`');
+    if (start >= 0 && part.endsWith('.sty')) return part.slice(start + 1, -4);
+  }
+  return message.match(/\\[a-zA-Z@]+/g)?.at(-1);
+}
+
 /** Último comando (`\algo`) del mensaje: en "Undefined control sequence" es el que falló. */
 function lastCommand(message: string): string | null {
   const commands = message.match(/\\[a-zA-Z@]+/g);

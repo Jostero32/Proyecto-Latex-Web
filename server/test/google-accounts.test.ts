@@ -1,3 +1,4 @@
+import { TEST_PASSWORD } from './helpers';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { closeDb } from '../src/db';
@@ -26,14 +27,14 @@ describe('cuentas Google persistidas', () => {
   });
 
   it('no fusiona por email: requiere sesión local explícita y coincidencia del correo para vincular', async () => {
-    const local = await auth.register({ email: 'ana@gmail.com', password: 'clave-larga-1' });
+    const local = await auth.register({ email: 'ana@gmail.com', password: TEST_PASSWORD });
     const identity = { subject: 'ana-google', email: 'ana@gmail.com' };
     await expect(auth.loginWithGoogle(identity)).rejects.toMatchObject({ code: 'google_link_required' });
     await expect(auth.loginWithGoogle({ ...identity, email: 'otra@gmail.com' }, local.user.id)).rejects.toMatchObject({ code: 'google_account_conflict' });
     const linked = await auth.loginWithGoogle(identity, local.user.id);
     expect(linked.user.id).toBe(local.user.id);
-    expect((await auth.login({ email: local.user.email, password: 'clave-larga-1' })).user.id).toBe(local.user.id);
-    const other = await auth.register({ email: 'otra@gmail.com', password: 'clave-larga-1' });
+    expect((await auth.login({ email: local.user.email, password: TEST_PASSWORD })).user.id).toBe(local.user.id);
+    const other = await auth.register({ email: 'otra@gmail.com', password: TEST_PASSWORD });
     await expect(auth.loginWithGoogle(identity, other.user.id)).rejects.toMatchObject({ code: 'google_account_conflict' });
     await expect(auth.loginWithGoogle({ ...identity, subject: 'replacement-id' }, local.user.id)).rejects.toMatchObject({ code: 'google_account_conflict' });
   });

@@ -2,7 +2,7 @@
 // costados se ocultan (queda un riel) y se redimensionan. Proyecto y árbol vienen de la API; el texto se
 // edita en vivo con los demás (Yjs por WebSocket, ver collab.ts). Compilar: compile.ts; el PDF, PdfView;
 // ir del código al PDF y volver, synctex.ts.
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Compilation, Engine, ProjectFile, ProjectSummary, UpdateProjectRequest } from '@latexweb/shared';
@@ -27,15 +27,12 @@ import { LatexEditor, type ErrorLines, type FormatAction, type LatexEditorHandle
 import { PdfPane } from './PdfPane';
 import { ProblemsPanel } from './ProblemsPanel';
 import { forwardSearch, inverseSearch, loadSynctex, parseSynctex, type SyncRect } from './synctex';
+import { latexCulprit } from '../../lib/hints';
+import { PanelResizer } from '../../components/PanelResizer';
 import { TopBar, type Connection } from './TopBar';
 import { baseName, buildTree, fileIcon, isImage } from './tree';
 
 type Dialogs = 'share' | 'settings' | 'new-file' | 'search' | 'log' | 'delete-project' | null;
-
-/** Lo que se subraya en la línea del error: el comando que falta o el paquete que no existe. */
-function culprit(message: string): string | undefined {
-  return message.match(/`([^']+)\.sty'/)?.[1] ?? message.match(/\\[a-zA-Z@]+/g)?.at(-1);
-}
 
 /** Mensaje de un error al cambiar archivos o el proyecto. */
 function changeError(error: unknown): string {
@@ -243,7 +240,7 @@ function Editor({ project, files }: { project: ProjectSummary; files: ProjectFil
   const errorLines = useMemo<ErrorLines>(() => {
     const map: ErrorLines = new Map();
     if (phase !== 'idle') return map;
-    for (const d of diagnostics ?? []) if (d.level === 'error' && d.file === activePath && d.line) map.set(d.line, culprit(d.message));
+    for (const d of diagnostics ?? []) if (d.level === 'error' && d.file === activePath && d.line) map.set(d.line, latexCulprit(d.message));
     return map;
   }, [diagnostics, activePath, phase]);
 
@@ -346,7 +343,7 @@ function Editor({ project, files }: { project: ProjectSummary; files: ProjectFil
                 onSetMain={(path) => saveProject({ mainFile: path })}
               />
             </div>
-            <Resizer label="Ancho del árbol de archivos" value={left.width} min={180} max={420} onChange={(width) => setLeft({ ...left, width })} />
+            <PanelResizer label="Ancho del árbol de archivos" value={left.width} min={180} max={420} onChange={(width) => setLeft({ ...left, width })} />
           </>
         ) : (
           <div className="flex w-12 flex-none flex-col items-center border-r border-border pt-1.5">
@@ -413,7 +410,7 @@ function Editor({ project, files }: { project: ProjectSummary; files: ProjectFil
 
         {right.open ? (
           <>
-            <Resizer label="Ancho del PDF" value={right.width} min={360} max={900} invert onChange={(width) => setRight({ ...right, width })} />
+            <PanelResizer label="Ancho del PDF" value={right.width} min={360} max={900} invert onChange={(width) => setRight({ ...right, width })} />
             <div style={{ width: right.width }} className="flex-none">
               <PdfPane
                 phase={phase}
@@ -660,44 +657,6 @@ function BinaryView({ file, url }: { file: ProjectFile; url: string }) {
   );
 }
 
-/** Separador arrastrable entre paneles; con foco, las flechas cambian el ancho de a 16 px. */
-function Resizer({ label, value, min, max, invert = false, onChange }: { label: string; value: number; min: number; max: number; invert?: boolean; onChange: (value: number) => void }) {
-  const start = useRef<{ x: number; value: number } | null>(null);
-  const clamp = (v: number) => Math.min(max, Math.max(min, v));
-  const onPointerDown = (event: ReactPointerEvent) => {
-    start.current = { x: event.clientX, value };
-    event.currentTarget.setPointerCapture(event.pointerId);
-  };
-  const onPointerMove = (event: ReactPointerEvent) => {
-    if (!start.current) return;
-    const delta = event.clientX - start.current.x;
-    onChange(clamp(start.current.value + (invert ? -delta : delta)));
-  };
-  const onKeyDown = (event: ReactKeyboardEvent) => {
-    const step = event.key === 'ArrowRight' ? 16 : event.key === 'ArrowLeft' ? -16 : 0;
-    if (!step) return;
-    event.preventDefault();
-    onChange(clamp(value + (invert ? -step : step)));
-  };
-  return (
-    <div
-      role="separator"
-      aria-orientation="vertical"
-      aria-label={label}
-      aria-valuenow={value}
-      aria-valuemin={min}
-      aria-valuemax={max}
-      tabIndex={0}
-      onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={() => (start.current = null)}
-      onKeyDown={onKeyDown}
-      className="group relative w-px flex-none cursor-col-resize bg-border before:absolute before:inset-y-0 before:-right-1 before:-left-1 before:content-['']"
-    >
-      <span className="absolute top-1/2 -left-0.5 -mt-4 h-8 w-[5px] rounded-[3px] bg-border group-hover:bg-border-input group-focus-visible:bg-accent" />
-    </div>
-  );
-}
 
 function NoAccess({ title, text }: { title: string; text: string }) {
   return (

@@ -1,3 +1,4 @@
+import { TEST_PASSWORD } from './helpers';
 // Colaboración de punta a punta: Hocuspocus en el mismo puerto que la API, sesión en el upgrade,
 // permisos por proyecto (lector en solo lectura, ajeno rechazado), cierre de conexiones al quitar
 // permisos, avisos `files-changed`, tope de documento y persistencia en Postgres.
@@ -397,7 +398,7 @@ describe('colaboración en un proyecto', () => {
     // Una sesión nueva comprueba el estado que realmente conservó el servidor.
     const login = await harness.app.inject({
       method: 'POST', url: '/api/auth/login', headers: { origin: ORIGIN },
-      payload: { email: 'duena@ejemplo.com', password: 'clave-larga-1' },
+      payload: { email: 'duena@ejemplo.com', password: TEST_PASSWORD },
     });
     const cookie = login.cookies.find((c) => c.name === 'sid');
     const session = { cookie: `sid=${cookie?.value}`, txKey: base64ToBytes(login.json<{ txKey: string }>().txKey) };

@@ -5,7 +5,7 @@ import { loadConfig } from '../src/config';
 import { createInvitationEmail } from '../src/features/sharing/email';
 
 afterEach(() => vi.restoreAllMocks());
-const cryptoEnv = { AT_REST_KEYS: '1:' + randomBytes(32).toString('base64'), AT_REST_KEY_VERSION: '1', AT_REST_INDEX_KEY: randomBytes(32).toString('base64') };
+const cryptoEnv = { POSTGRES_PASSWORD: randomBytes(24).toString('base64url'), AT_REST_KEYS: '1:' + randomBytes(32).toString('base64'), AT_REST_KEY_VERSION: '1', AT_REST_INDEX_KEY: randomBytes(32).toString('base64') };
 const env = {
   ...cryptoEnv,
   GOOGLE_CLIENT_ID: 'client', GOOGLE_CLIENT_SECRET: 'private', SESSION_SECRET: 'secret-with-at-least-thirty-two-bytes',

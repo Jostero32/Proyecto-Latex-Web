@@ -1,3 +1,4 @@
+import { TEST_PASSWORD } from './helpers';
 // Canal REST cifrado con K_tx de punta a punta (docs/specs/cifrado.md, "Canal REST"), contra Postgres,
 // Redis y MinIO reales: lo que viaja está sellado, y se rechazan la etiqueta alterada, la petición
 // repetida, la marca de tiempo vencida, el cuerpo en claro y el sello movido a otra ruta.
@@ -147,7 +148,7 @@ describe('canal REST cifrado', () => {
       method: 'POST',
       url: '/api/auth/login',
       headers: { origin: ORIGIN },
-      payload: { email: 'ana@ejemplo.com', password: 'clave-larga-1' },
+      payload: { email: 'ana@ejemplo.com', password: TEST_PASSWORD },
     });
     expect(login.statusCode).toBe(200);
     expect(login.headers['content-type']).toMatch(/^application\/json/);

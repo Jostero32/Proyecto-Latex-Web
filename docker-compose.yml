@@ -32,7 +32,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-latexweb}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-latexweb}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Falta POSTGRES_PASSWORD en .env}
       POSTGRES_DB: ${POSTGRES_DB:-latexweb}
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-55432}:5432"
@@ -108,7 +108,7 @@ services:
       SERVER_HOST: 0.0.0.0
       SERVER_PORT: 3000
       REDIS_URL: redis://redis:6379
-      DATABASE_URL: postgresql://${POSTGRES_USER:-latexweb}:${POSTGRES_PASSWORD:-latexweb}@postgres:5432/${POSTGRES_DB:-latexweb}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-latexweb}:${POSTGRES_PASSWORD:?Falta POSTGRES_PASSWORD en .env}@postgres:5432/${POSTGRES_DB:-latexweb}
       DATABASE_TLS_CA_FILE: /certs/ca.crt
       # Solo http://localhost: en producción (HTTPS) tiene que ser true.
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
@@ -158,12 +158,9 @@ services:
       context: .
       dockerfile: compiler/Dockerfile
     image: latexweb-compiler:dev
-    # Root dentro del contenedor (por el socket), pero solo con las capacidades que usa: crear y
-    # entregar al uid de las compilaciones las carpetas de salida en su volumen de trabajo.
-    cap_add:
-      - CHOWN
-      - DAC_OVERRIDE
-      - FOWNER
+    # UID 10001, también para las compilaciones. El GID permite acceder al socket sin correr como root.
+    group_add:
+      - "${DOCKER_SOCKET_GID:-0}"
     tmpfs:
       - /tmp:rw,nosuid,nodev,noexec,size=64m
     environment:

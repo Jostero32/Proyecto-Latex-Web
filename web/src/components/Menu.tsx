@@ -87,12 +87,14 @@ export function Menu({ items, trigger, align = 'right', width = 220, heading, op
   };
 
   return (
-    <div ref={root} className="relative" onKeyDown={onKeyDown}>
+    <div ref={root} className="relative">
       {trigger({ 'aria-expanded': open, 'aria-haspopup': 'menu', onClick: () => setOpen(!open) })}
       {open && (
         <div
           ref={list}
           role="menu"
+          tabIndex={-1}
+          onKeyDown={onKeyDown}
           style={{ width, ...position }}
           className="fixed z-50 flex flex-col rounded-[10px] border border-border bg-surface p-1.5 text-text shadow-pop"
         >

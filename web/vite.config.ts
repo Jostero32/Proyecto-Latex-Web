@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
+import { isHashedAsset } from './src/lib/assets';
 
 // Un solo origen para el navegador: Vite reenvía /api y /collab (WebSocket) al server. Así la cookie de
 // sesión es del mismo sitio y no hace falta CORS. En compose, API_PROXY_TARGET=http://server:3000.
@@ -70,7 +71,7 @@ function securePreview(): Plugin {
           return response.end(request.method === 'HEAD' ? undefined : body);
         }
         if (path !== '/index.html' && path.split('/').pop()?.includes('.')) {
-          response.setHeader('Cache-Control', /^\/assets\/[^/]+-[\w-]{8,}\.[\w.]+$/.test(path)
+          response.setHeader('Cache-Control', isHashedAsset(path)
             ? 'public, max-age=31536000, immutable' : 'public, max-age=3600');
           return next();
         }

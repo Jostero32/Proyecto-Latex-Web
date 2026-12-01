@@ -242,14 +242,23 @@ function pickMainFile(prepared: readonly { id: string; path: string; text?: stri
   const main = documents.find((f) => f.path === DEFAULT_MAIN_FILE);
   if (main) return main;
   const depth = (path: string) => path.split('/').length;
-  const standalone = (text: string) => (/^[^%\n]*\\documentclass(?:\[[^\]]*\])?\{standalone\}/m.test(text) ? 1 : 0);
+  const declaration = (text: string): string | undefined => {
+    for (const line of text.split('\n')) {
+      const uncommented = line.split('%', 1)[0]!;
+      const start = uncommented.indexOf('\\documentclass');
+      if (start >= 0) return uncommented.slice(start + '\\documentclass'.length);
+    }
+    return undefined;
+  };
+  const standalone = (tail: string) => (/^(?:\[[^\]]*\])?\{standalone\}/.test(tail) ? 1 : 0);
   return documents
-    .filter((f) => /^[^%\n]*\\documentclass/m.test(f.text ?? ''))
+    .map((file) => ({ file, tail: declaration(file.text ?? '') }))
+    .filter((entry): entry is { file: typeof entry.file; tail: string } => entry.tail !== undefined)
     .sort(
       (a, b) =>
-        standalone(a.text ?? '') - standalone(b.text ?? '') ||
-        depth(a.path) - depth(b.path) ||
-        (b.text?.length ?? 0) - (a.text?.length ?? 0) ||
-        a.path.localeCompare(b.path),
-    )[0];
+        standalone(a.tail) - standalone(b.tail) ||
+        depth(a.file.path) - depth(b.file.path) ||
+        (b.file.text?.length ?? 0) - (a.file.text?.length ?? 0) ||
+        a.file.path.localeCompare(b.file.path),
+    )[0]?.file;
 }
