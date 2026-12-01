@@ -64,5 +64,38 @@ host: la nota A de SonarQube no sustituye la evaluación de ese riesgo ni una au
 
 ## Verificación
 
-Los resultados finales se registran tras procesar el nuevo análisis. Las seis pruebas TLS requieren
-un PostgreSQL TLS desechable y se omiten si no están definidas sus variables `TEST_TLS_*`.
+Análisis final procesado del commit `0f22776`, tarea
+`98b06b51-7ab4-4f55-8804-4e8f4b4aebf9`. Resultados consultados por API:
+
+| Indicador | Antes | Después |
+|---|---|---|
+| Seguridad (MQR) | E | A |
+| Fiabilidad (MQR) | C | A |
+| Mantenibilidad (MQR) | A | A |
+| Hallazgos abiertos | 26 | 0 |
+| Cobertura global | 0 % | 52,6 % |
+| Duplicación | 0,2 % | 0 % |
+| Cobertura de código nuevo | Sin informe LCOV | 87,3 % |
+| Quality Gate | Fallaba tras el primer reanálisis | Aprobado, sin condiciones ignoradas |
+
+La cobertura global no es 80 % ni 100 %; sigue faltando cobertura automatizada de buena parte de
+la interfaz. El Quality Gate exige 80 % sobre código nuevo y ese requisito sí se cumple.
+
+Pruebas: 216 shared, 103 server, 70 compiler y 14 web aprobadas (403 en total), más 19 pruebas
+de compilación real aprobadas con la imagen modificada. Tipos, lint y build web correctos.
+Las seis pruebas TLS requieren un PostgreSQL TLS desechable y se omitieron porque no estaban
+definidas sus variables `TEST_TLS_*`; no se presentan como ejecutadas en esta revisión.
+
+Ambas imágenes se construyeron localmente con etiquetas `:sonar`, sin reemplazar las de producción.
+Se comprobó UID 10001, acceso al daemon por grupo y escritura en un volumen anónimo con raíz de
+solo lectura, sin capacidades y con `no-new-privileges`. El volumen se retiró al terminar.
+
+La primera ejecución de las pruebas detectó que algunos tests de login aún suponían una contraseña
+fija; se corrigió usando una contraseña aleatoria compartida dentro de cada archivo de pruebas.
+La prueba de volumen también necesitaba inicializar explícitamente su volumen vacío para UID 10001;
+los procesos de compilación y las comprobaciones posteriores usan ese UID sin privilegios.
+
+Revisión de los cambios: se conservan autenticación, permisos HTTP y WebSocket, validación de Origin,
+aislamiento sin red y shell-escape deshabilitado. No se modificó la implementación de DES/OTP ni el
+cifrado de datos. El acceso privilegiado al socket sigue siendo una limitación del despliegue.
+No se volvió a ejecutar ZAP ni la revisión visual completa de producción durante esta tarea.
