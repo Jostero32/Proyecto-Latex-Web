@@ -3,6 +3,9 @@
 SonarQube local, proyecto `proyecto-latex-web`. Análisis procesado:
 `de7d87cc-5d7a-4cc0-9a15-aac512746d89`.
 
+Confirmado de nuevo sobre el commit `f8546cf`, tarea
+`5820ed38-36cb-4215-84ec-a35c2ec153c9`: mismas métricas, cero hallazgos y Quality Gate aprobado.
+
 | Métrica global de SonarQube | Resultado |
 |---|---:|
 | Cobertura | **90,9 %** |
