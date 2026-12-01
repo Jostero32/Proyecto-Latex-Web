@@ -9,16 +9,17 @@
     "dev": "pnpm -r --parallel dev",
     "test": "pnpm -r --workspace-concurrency=1 test",
     "test:compile": "pnpm --filter @latexweb/compiler test:compile",
-    "lint": "eslint .",
+    "lint": "eslint . --ignore-pattern 'web/**' && eslint web",
     "typecheck": "pnpm -r typecheck",
     "db:generate": "pnpm --filter @latexweb/server db:generate",
     "crypto:demo": "tsx shared/src/crypto/demo.ts",
     "crypto:rotate": "pnpm --filter @latexweb/server rotate",
-    "test:coverage": "pnpm -r --workspace-concurrency=1 test:coverage"
+    "test:coverage": "pnpm -r --workspace-concurrency=1 test:coverage && node ops/merge-coverage.mjs"
   },
   "packageManager": "pnpm@12.18.0+sha512.9d7882d5dc82147ecfc4e062aa34834e0ad0296710a1837a1115ae012127d36b7109e321ac1598a1dd0a65597681b1e99917e12ed0d749eae91187943363beb3",
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@testing-library/react": "^16.3.3",
     "@types/node": "^22.20.5",
     "@vitest/coverage-v8": "5.1.0",
     "eslint": "^10.14.0",

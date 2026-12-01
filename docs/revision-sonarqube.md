@@ -1,5 +1,7 @@
 # Revisión de SonarQube — 30 de noviembre de 2026
 
+La ampliación posterior a más de 90 % global está registrada en `docs/revision-cobertura.md`.
+
 Proyecto local: `proyecto-latex-web`, SonarQube 26.10.0.133078.
 Inicialmente: seguridad E, fiabilidad C, mantenibilidad A, cobertura 0 %, duplicación 0,2 %.
 Se consultaron 26 hallazgos abiertos mediante la API. No se cambiaron reglas ni severidades.
@@ -35,8 +37,8 @@ pnpx sonarqube-scanner -Dsonar.host.url=http://localhost:9000
 unset SONAR_TOKEN
 ```
 
-No pasar `sonar.sources` por línea de comandos: el archivo `sonar-project.properties` ya configura
-el repositorio completo y distingue las carpetas de pruebas. No guardar tokens en el repositorio.
+No pasar `sonar.sources` por línea de comandos: el archivo `sonar-project.properties` configura
+las fuentes propias y distingue las carpetas de pruebas. No guardar tokens en el repositorio.
 El token divulgado en el chat debe revocarse y reemplazarse desde la cuenta de SonarQube.
 
 ## Antes de actualizar un despliegue existente
