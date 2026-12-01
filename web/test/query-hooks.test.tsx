@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { bytesToBase64Url, randomBytes } from '@latexweb/shared';
+import * as shared from '@latexweb/shared';
+import { bytesToBase64Url, maskTxKey, randomBytes } from '@latexweb/shared';
 import * as auth from '../src/features/auth/api';
 import * as projects from '../src/features/projects/api';
 import * as sharing from '../src/features/sharing/api';
@@ -12,15 +13,21 @@ import { queryClient, queryWrapper, user, project, files } from './support';
 const mock = vi.hoisted(() => ({ api: vi.fn(), recover: vi.fn(), set: vi.fn(), clear: vi.fn() }));
 vi.mock('../src/lib/api', async (original) => ({ ...await original<object>(), api: mock.api }));
 vi.mock('../src/lib/session-key', () => ({ recoverSessionKey: mock.recover, setSessionKey: mock.set, clearSessionKey: mock.clear }));
-const session = { user, txKey: bytesToBase64Url(randomBytes(32)), serverTime: user.createdAt };
-beforeEach(() => { vi.clearAllMocks(); mock.recover.mockResolvedValue(true); });
+const txKey = randomBytes(32);
+const pad = randomBytes(32);
+const session = { user, txKeyOtp: maskTxKey(txKey, pad), serverTime: user.createdAt };
+beforeEach(() => {
+  vi.clearAllMocks();
+  mock.recover.mockResolvedValue(true);
+  vi.spyOn(shared, 'newTxKeyPad').mockImplementation(() => ({ pad: pad.slice(), header: bytesToBase64Url(pad) }));
+});
 afterEach(() => vi.restoreAllMocks());
 
 it('recupera sesión, bootstrap Google y los errores de sesión sin esconder errores de servicio', async () => {
   mock.api.mockImplementation(async (path: string) => path.endsWith('/session') ? session : { user });
   let client = queryClient();
   let hook = renderHook(() => auth.useMe(), { wrapper: queryWrapper(client) });
-  await waitFor(() => expect(hook.result.current.data).toEqual(user)); expect(mock.set).toHaveBeenCalledWith(session.txKey, session.serverTime); hook.unmount();
+  await waitFor(() => expect(hook.result.current.data).toEqual(user)); expect(mock.set).toHaveBeenCalledWith(txKey, session.serverTime); hook.unmount();
   mock.api.mockResolvedValue(undefined); mock.recover.mockResolvedValue(false);
   hook = renderHook(() => auth.useMe(), { wrapper: queryWrapper() });
   await waitFor(() => expect(hook.result.current.data).toBeNull()); hook.unmount();
@@ -37,9 +44,9 @@ it('login, registro, privacidad y logout actualizan caché y clave de sesión', 
   const client = queryClient(); client.setQueryData(auth.meKey, user);
   const hook = renderHook(() => ({ login: auth.useLogin(), register: auth.useRegister(), accept: auth.useAcceptPrivacy(), logout: auth.useLogout(), providers: auth.useAuthProviders(), current: auth.useCurrentUser() }), { wrapper: queryWrapper(client) });
   await waitFor(() => expect(hook.result.current.providers.isSuccess).toBe(true));
-  await act(async () => { await hook.result.current.login.mutateAsync({ email: user.email, password: session.txKey }); });
+  await act(async () => { await hook.result.current.login.mutateAsync({ email: user.email, password: bytesToBase64Url(randomBytes(24)) }); });
   expect(client.getQueryData(auth.meKey)).toEqual(user);
-  await act(async () => { await hook.result.current.register.mutateAsync({ email: user.email, password: session.txKey }); });
+  await act(async () => { await hook.result.current.register.mutateAsync({ email: user.email, password: bytesToBase64Url(randomBytes(24)) }); });
   await act(async () => { await hook.result.current.accept.mutateAsync({ accepted: true, version: user.privacy!.version }); });
   expect(mock.set).toHaveBeenCalledTimes(2); hook.unmount();
   const logout = renderHook(() => auth.useLogout(), { wrapper: queryWrapper(client) });

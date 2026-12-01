@@ -1,11 +1,38 @@
 // Sesión: quién soy (`/auth/me`), entrar, crear cuenta y salir. Entrar y crear cuenta traen la clave de
 // sesión K_tx, que cifra todo lo demás (lib/session-key.ts); salir la borra en todas las pestañas.
+// K_tx llega cifrada con OTP: cada intento manda un pad nuevo de un solo uso (docs/specs/cifrado.md).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { AcceptPrivacyRequest, AuthProvidersResponse, AuthResponse, LoginRequest, PublicUser, RegisterRequest, SessionResponse } from '@latexweb/shared';
+import {
+  newTxKeyPad,
+  OTP_PAD_HEADER,
+  unmaskTxKey,
+  type AcceptPrivacyRequest,
+  type AuthProvidersResponse,
+  type AuthResponse,
+  type LoginRequest,
+  type PublicUser,
+  type RegisterRequest,
+  type SessionResponse,
+} from '@latexweb/shared';
 import { api, isApiError } from '../../lib/api';
 import { clearSessionKey, recoverSessionKey, setSessionKey } from '../../lib/session-key';
 
 export const meKey = ['me'] as const;
+
+/**
+ * Login, registro o entrega tras Google: manda un pad de un solo uso, descifra K_tx (K_tx = txKeyOtp
+ * XOR pad, lo que destruye el pad) y la guarda. undefined si el server no entregó sesión (204).
+ */
+async function startSession(path: string, json?: unknown): Promise<SessionResponse | undefined> {
+  const { pad, header } = newTxKeyPad();
+  try {
+    const session = await api<SessionResponse | undefined>(path, { method: 'POST', json, headers: { [OTP_PAD_HEADER]: header } });
+    if (session) setSessionKey(unmaskTxKey(session.txKeyOtp, pad), session.serverTime);
+    return session;
+  } finally {
+    pad.fill(0);
+  }
+}
 
 export function useAuthProviders() {
   return useQuery({
@@ -26,8 +53,7 @@ export function useMe() {
   return useQuery({
     queryKey: meKey,
     queryFn: async (): Promise<PublicUser | null> => {
-      const bootstrap = await api<SessionResponse | undefined>('/auth/google/session', { method: 'POST' });
-      if (bootstrap) setSessionKey(bootstrap.txKey, bootstrap.serverTime);
+      await startSession('/auth/google/session');
       // Sin K_tx (pestaña nueva) se pide a las otras pestañas; si nadie la tiene, hay que entrar.
       if (!(await recoverSessionKey())) return null;
       try {
@@ -51,10 +77,9 @@ export function useCurrentUser(): PublicUser {
 export function useLogin() {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: (body: LoginRequest) => api<SessionResponse>('/auth/login', { method: 'POST', json: body }),
+    mutationFn: async (body: LoginRequest) => (await startSession('/auth/login', body))!,
     // Otra cuenta: nada de la caché anterior sirve.
-    onSuccess: ({ user, txKey, serverTime }) => {
-      setSessionKey(txKey, serverTime);
+    onSuccess: ({ user }) => {
       client.clear();
       client.setQueryData(meKey, user);
     },
@@ -64,9 +89,8 @@ export function useLogin() {
 export function useRegister() {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: (body: RegisterRequest) => api<SessionResponse>('/auth/register', { method: 'POST', json: body }),
-    onSuccess: ({ user, txKey, serverTime }) => {
-      setSessionKey(txKey, serverTime);
+    mutationFn: async (body: RegisterRequest) => (await startSession('/auth/register', body))!,
+    onSuccess: ({ user }) => {
       client.clear();
       client.setQueryData(meKey, user);
     },

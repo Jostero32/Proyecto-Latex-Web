@@ -15,14 +15,14 @@ afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(
 it('guarda una clave, corrige el reloj y la borra de memoria y de las otras pestañas', async () => {
   const session = await import('../src/lib/session-key');
   const key = randomBytes(32); const now = Date.now();
-  session.setSessionKey(bytesToBase64Url(key), new Date(now + 5000).toISOString());
+  session.setSessionKey(key, new Date(now + 5000).toISOString());
   expect(session.getSessionKey()!.txKey).toEqual(key); expect(session.serverNow()).toBeGreaterThanOrEqual(now + 5000);
   expect(await session.recoverSessionKey()).toBe(true);
   Relay.instances[0]!.receive({ type: 'need' }); expect(Relay.instances[0]!.sent.at(-1)).toMatchObject({ type: 'key' });
   const held = session.getSessionKey()!.txKey; session.clearSessionKey(true);
   expect([...held]).toEqual(Array(32).fill(0)); expect(sessionStorage.getItem('latexweb.session')).toBeNull();
   expect(Relay.instances[0]!.sent.at(-1)).toEqual({ type: 'logout' });
-  session.setSessionKey(bytesToBase64Url(key), 'fecha-inválida'); expect(session.getSessionKey()!.offsetMs).toBe(0);
+  session.setSessionKey(key, 'fecha-inválida'); expect(session.getSessionKey()!.offsetMs).toBe(0);
 });
 
 it('una pestaña nueva recupera la clave por relay y deja de esperar si nadie responde', async () => {
@@ -46,6 +46,6 @@ it('tolera almacenamiento corrupto, bloqueado y navegadores sin BroadcastChannel
   vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw new Error('privado'); });
   vi.stubGlobal('BroadcastChannel', undefined);
   const session = await import('../src/lib/session-key'); expect(await session.recoverSessionKey()).toBe(false);
-  session.setSessionKey(bytesToBase64Url(randomBytes(32)), new Date().toISOString()); expect(session.getSessionKey()).not.toBeNull();
+  session.setSessionKey(randomBytes(32), new Date().toISOString()); expect(session.getSessionKey()).not.toBeNull();
   session.clearSessionKey(false); expect(session.getSessionKey()).toBeNull();
 });

@@ -1,7 +1,9 @@
 // Tipos y constantes de la compilación compartidos entre server, compiler y web.
 // TS puro: no usar APIs de Node aquí (web también importa este paquete).
-import { openVersioned, sealVersioned, type KeyRing } from './at-rest';
-import { base64ToBytes, bytesToBase64Url, fromUtf8, utf8 } from './crypto/cipher';
+import { deriveKey, openVersioned, sealVersioned, versionOf, type KeyRing } from './at-rest';
+import { base64ToBytes, bytesToBase64Url, concat, fromUtf8, utf8 } from './crypto/cipher';
+import { Des } from './crypto/des';
+import { randomBytes } from './crypto/random';
 
 export const ENGINES = ['pdflatex', 'xelatex', 'lualatex'] as const;
 export type Engine = (typeof ENGINES)[number];
@@ -138,12 +140,25 @@ export function openJobData(ring: KeyRing, raw: unknown): Record<string, unknown
   return { ...fields, compilationId: job.compilationId };
 }
 
+// DES en datos reales (docs/specs/cifrado.md, "DES y OTP en el sistema"): el resultado del job va con
+// DES-CBC por dentro y AES-256-GCM por fuera. DES nunca es la única protección: para llegar a la capa DES
+// hay que romper antes AES. La clave DES se deriva de la clave de reposo de la misma versión.
+const DES_LABEL = 'lw1|des|job-result';
+const DES_IV_BYTES = 8;
+const desKey = (ring: KeyRing, version: number) => deriveKey(ring, version, DES_LABEL, 8);
+
 export function sealJobResult(ring: KeyRing, id: string, result: CompileJobResult): SealedCompileResult {
-  return { sealed: bytesToBase64Url(sealVersioned(ring, jobAad(id, 'result'), utf8(JSON.stringify(result)))) };
+  const iv = randomBytes(DES_IV_BYTES);
+  const inner = concat(iv, new Des().encrypt(utf8(JSON.stringify(result)), desKey(ring, ring.current), iv));
+  return { sealed: bytesToBase64Url(sealVersioned(ring, jobAad(id, 'result'), inner)) };
 }
 
 export function openJobResult(ring: KeyRing, id: string, raw: unknown): CompileJobResult {
   const result = raw as Partial<SealedCompileResult> | null;
   if (typeof result?.sealed !== 'string') throw new Error('resultado sin sellar');
-  return JSON.parse(fromUtf8(openVersioned(ring, jobAad(id, 'result'), base64ToBytes(result.sealed)))) as CompileJobResult;
+  const blob = base64ToBytes(result.sealed);
+  const inner = openVersioned(ring, jobAad(id, 'result'), blob);
+  const version = versionOf(blob)!; // openVersioned ya comprobó el encabezado
+  const plain = new Des().decrypt(inner.subarray(DES_IV_BYTES), desKey(ring, version), inner.subarray(0, DES_IV_BYTES));
+  return JSON.parse(fromUtf8(plain)) as CompileJobResult;
 }

@@ -1,7 +1,7 @@
 import { TEST_PASSWORD } from './helpers';
 // Auth de punta a punta (Fastify inject) contra Postgres real: registro, login, sesiones con su clave
 // K_tx, vencimientos, CSRF y rate limit (en memoria). Ver docs/specs/auth.md y docs/specs/cifrado.md.
-import { base64ToBytes, bytesToHex, openAtRest } from '@latexweb/shared';
+import { base64ToBytes, bytesToBase64Url, bytesToHex, newTxKeyPad, openAtRest, OTP_PAD_HEADER, unmaskTxKey } from '@latexweb/shared';
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app';
@@ -27,10 +27,24 @@ describe('API /api/auth', () => {
   });
 
   const sid = (res: LightMyRequestResponse) => res.cookies.find((c) => c.name === 'sid');
-  const post = (path: string, payload: unknown, headers: Record<string, string> = { origin: ORIGIN }, cookie?: string) =>
-    app.inject({ method: 'POST', url: path, payload: payload as object, headers: { ...headers, ...(cookie ? { cookie: `sid=${cookie}` } : {}) } });
-  /** La sesión de una respuesta de login o registro: cookie y K_tx. */
-  const session = (res: LightMyRequestResponse) => ({ cookie: `sid=${sid(res)?.value}`, txKey: base64ToBytes(res.json<{ txKey: string }>().txKey) });
+  /** Pad de un solo uso de cada respuesta (OTP de la entrega de K_tx). */
+  const pads = new WeakMap<LightMyRequestResponse, Uint8Array>();
+  const post = async (path: string, payload: unknown, headers: Record<string, string> = { origin: ORIGIN }, cookie?: string) => {
+    const { pad, header } = newTxKeyPad();
+    const res = await app.inject({
+      method: 'POST',
+      url: path,
+      payload: payload as object,
+      headers: { [OTP_PAD_HEADER]: header, ...headers, ...(cookie ? { cookie: `sid=${cookie}` } : {}) },
+    });
+    pads.set(res, pad);
+    return res;
+  };
+  /** La sesión de una respuesta de login o registro: cookie y K_tx (descifrada con el pad). */
+  const session = (res: LightMyRequestResponse) => ({
+    cookie: `sid=${sid(res)?.value}`,
+    txKey: unmaskTxKey(res.json<{ txKeyOtp: string }>().txKeyOtp, pads.get(res)!.slice()),
+  });
   type Session = ReturnType<typeof session>;
   const me = (s?: Session) => (s ? sealedInject(app, s, { method: 'GET', url: '/api/auth/me' }) : app.inject({ method: 'GET', url: '/api/auth/me' }));
   const logout = (s: Session) => sealedInject(app, s, { method: 'POST', url: '/api/auth/logout' });
@@ -38,7 +52,8 @@ describe('API /api/auth', () => {
   it('registro → me → logout → me 401 → login → me', async () => {
     const reg = await post('/api/auth/register', { email: 'Ana@Ejemplo.com', password: TEST_PASSWORD, name: 'Ana' });
     expect(reg.statusCode).toBe(201);
-    expect(reg.json()).toMatchObject({ user: { email: 'ana@ejemplo.com', name: 'Ana' }, txKey: expect.any(String), serverTime: expect.any(String) });
+    expect(reg.json()).toMatchObject({ user: { email: 'ana@ejemplo.com', name: 'Ana' }, txKeyOtp: expect.any(String), serverTime: expect.any(String) });
+    expect(reg.json()).not.toHaveProperty('txKey');
     const cookie = sid(reg);
     expect(cookie).toMatchObject({ httpOnly: true, sameSite: 'Lax', path: '/' });
     expect(cookie?.secure).toBeFalsy();
@@ -57,6 +72,30 @@ describe('API /api/auth', () => {
     expect(login.statusCode).toBe(200);
     expect(session(login).txKey).not.toEqual(ana.txKey);
     expect((await me(session(login))).statusCode).toBe(200);
+  });
+
+  it('OTP: K_tx llega cifrada con el pad de un solo uso, nunca en claro; sin pad, 400 y no se crea nada', async () => {
+    const reg = await post('/api/auth/register', { email: 'ana@ejemplo.com', password: TEST_PASSWORD });
+    const pad = pads.get(reg)!.slice();
+    const masked = base64ToBytes(reg.json<{ txKeyOtp: string }>().txKeyOtp);
+    const txKey = unmaskTxKey(reg.json<{ txKeyOtp: string }>().txKeyOtp, pad);
+    // La clave real es la de la sesión guardada, y el cuerpo de la respuesta no la contiene.
+    const [row] = await db.select().from(sessions);
+    expect(openAtRest(TEST_AT_REST, row!.keyVersion, txKeyAad(row!.id), row!.txKeyEnc)).toEqual(txKey);
+    expect(masked).not.toEqual(txKey);
+    expect(reg.body).not.toContain(bytesToBase64Url(txKey));
+    expect(pad.every((b) => b === 0)).toBe(true); // descifrar destruye el pad
+
+    for (const header of [undefined, 'corto', bytesToBase64Url(new Uint8Array(16))]) {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/auth/register',
+        headers: { origin: ORIGIN, ...(header === undefined ? {} : { [OTP_PAD_HEADER]: header }) },
+        payload: { email: 'sin-pad@ejemplo.com', password: TEST_PASSWORD },
+      });
+      expect([res.statusCode, res.json().error]).toEqual([400, 'otp_required']);
+    }
+    expect(await db.$count(users)).toBe(1);
   });
 
   it('errores con forma { error, message }: duplicado 409, contraseña débil 400, credenciales 401', async () => {
@@ -99,7 +138,7 @@ describe('API /api/auth', () => {
         method: 'POST',
         url: '/api/auth/login',
         remoteAddress: `10.0.0.${i + 1}`,
-        headers: { origin: ORIGIN },
+        headers: { origin: ORIGIN, [OTP_PAD_HEADER]: newTxKeyPad().header },
         payload: { email: 'victima@b.cd', password: TEST_PASSWORD },
       });
       codes.push(res.statusCode);

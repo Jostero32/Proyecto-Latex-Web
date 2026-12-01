@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { bytesToBase64Url, randomBytes } from '@latexweb/shared';
+import * as shared from '@latexweb/shared';
+import { bytesToBase64Url, maskTxKey, randomBytes } from '@latexweb/shared';
 import { LoginPage } from '../src/features/auth/LoginPage';
 import { PrivacyAcceptancePage, PrivacyPage } from '../src/features/auth/PrivacyPage';
 import { RequireAuth, safeReturnPath } from '../src/app/RequireAuth';
@@ -12,14 +13,16 @@ const state = vi.hoisted(() => ({ me: { data: null as unknown, isPending: false,
 vi.mock('../src/features/auth/api', async (original) => ({ ...await original<object>(), useMe: () => state.me }));
 vi.mock('../src/lib/api', async (original) => ({ ...await original<object>(), api: state.api }));
 vi.mock('../src/lib/session-key', () => ({ setSessionKey: vi.fn(), clearSessionKey: vi.fn() }));
-const txKey = bytesToBase64Url(randomBytes(32));
+const password = bytesToBase64Url(randomBytes(24));
+const pad = randomBytes(32);
 beforeEach(() => {
   vi.clearAllMocks(); Object.assign(state.me, { data: null, isPending: false, isError: false, error: null });
-  state.api.mockImplementation(async (path: string) => path === '/auth/providers' ? { google: true } : { user, txKey, serverTime: user.createdAt });
+  vi.spyOn(shared, 'newTxKeyPad').mockImplementation(() => ({ pad: pad.slice(), header: bytesToBase64Url(pad) }));
+  state.api.mockImplementation(async (path: string) => path === '/auth/providers' ? { google: true } : { user, txKeyOtp: maskTxKey(randomBytes(32), pad), serverTime: user.createdAt });
 });
-function fill(password = txKey) {
+function fill(value = password) {
   fireEvent.change(screen.getByLabelText('Email'), { target: { value: user.email } });
-  fireEvent.change(screen.getByLabelText('Contraseña'), { target: { value: password } });
+  fireEvent.change(screen.getByLabelText('Contraseña'), { target: { value } });
 }
 
 it('registra, permite mostrar la contraseña y vuelve solo a una ruta interna', async () => {
@@ -29,7 +32,7 @@ it('registra, permite mostrar la contraseña y vuelve solo a una ruta interna', 
   fireEvent.click(screen.getByRole('button', { name: 'Ocultar contraseña' }));
   fireEvent.submit(view.container.querySelector('form')!);
   await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/proyectos/p1'));
-  expect(state.api).toHaveBeenCalledWith('/auth/register', expect.objectContaining({ json: { name: 'Ana', email: user.email, password: txKey } }));
+  expect(state.api).toHaveBeenCalledWith('/auth/register', expect.objectContaining({ json: { name: 'Ana', email: user.email, password } }));
   for (const value of [null, 'https://otro.test', '//otro.test', '/\\otro.test']) expect(safeReturnPath(value)).toBe('/');
 });
 
@@ -41,7 +44,7 @@ it('aplica el mínimo y máximo de contraseña antes de registrar y cambia de mo
   fireEvent.click(screen.getByRole('button', { name: 'Entrá' })); expect(screen.getByLabelText('Contraseña').getAttribute('autocomplete')).toBe('current-password');
   fireEvent.click(screen.getByRole('button', { name: 'Creá una' })); expect(screen.getByLabelText(/Nombre/)).toBeTruthy();
   fill(); fireEvent.submit(view.container.querySelector('form')!);
-  await waitFor(() => expect(state.api).toHaveBeenCalledWith('/auth/register', expect.objectContaining({ json: { email: user.email, password: txKey } })));
+  await waitFor(() => expect(state.api).toHaveBeenCalledWith('/auth/register', expect.objectContaining({ json: { email: user.email, password } })));
 });
 
 it.each(['email_taken', 'invalid_credentials', 'invalid_email', 'weak_password', 'invalid_name', 'desconocido'])('presenta el rechazo de autenticación %s en el formulario', async (code) => {
@@ -106,12 +109,12 @@ it('un 429 sin Retry-After aplica la pausa por defecto y no vuelve a enviar mien
 });
 
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 it('el botón de Google conserva el destino interno y las pestañas de modo permiten volver al formulario', async () => {
   const assign = vi.fn(); const actual = window;
   vi.stubGlobal('window', new Proxy(actual, { get: (target, key) => key === 'location' ? { assign } : Reflect.get(target, key, target) }));
   renderApp(<LoginPage />, '/entrar?volver=/proyectos/p1');
   fireEvent.click(await screen.findByRole('button', { name: 'Continuar con Google' })); expect(assign).toHaveBeenCalledWith(expect.stringContaining('volver=%2Fproyectos%2Fp1'));
-  fireEvent.click(screen.getByRole('button', { name: 'Entrar', exact: true })); expect(screen.queryByLabelText(/Nombre/)).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'Crear cuenta', exact: true })); expect(screen.getByLabelText(/Nombre/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Entrar' })); expect(screen.queryByLabelText(/Nombre/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Crear cuenta' })); expect(screen.getByLabelText(/Nombre/)).toBeTruthy();
 });

@@ -2,6 +2,8 @@
 # Ejecutar desde la raíz: sh ops/postgres/generate-tls.sh [directorio] [DNS interno].
 set -eu
 umask 077
+# Git Bash convertiría '/CN=...' en una ruta de Windows.
+export MSYS_NO_PATHCONV=1
 directory=${1:-secrets/postgres-tls}
 hostname=${2:-postgres}
 case "$hostname" in ''|*[!a-zA-Z0-9.-]*) echo 'DNS interno inválido' >&2; exit 1;; esac
