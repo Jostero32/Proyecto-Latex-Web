@@ -27,7 +27,7 @@ export function hexToBytes(hex: string): Uint8Array {
   const clean = hex.replace(/\s+/g, '');
   if (clean.length % 2 !== 0 || /[^0-9a-f]/i.test(clean)) throw new Error('Hex inválido');
   const out = new Uint8Array(clean.length / 2);
-  for (let i = 0; i < out.length; i++) out[i] = parseInt(clean.slice(2 * i, 2 * i + 2), 16);
+  for (let i = 0; i < out.length; i++) out[i] = Number.parseInt(clean.slice(2 * i, 2 * i + 2), 16);
   return out;
 }
 
@@ -63,7 +63,9 @@ export function bytesToBase64Url(bytes: Uint8Array): string {
 
 /** Lee base64 o base64url, con o sin relleno. Lanza si hay caracteres inválidos. */
 export function base64ToBytes(text: string): Uint8Array {
-  const clean = text.replace(/=+$/, '');
+  let end = text.length;
+  while (end > 0 && text[end - 1] === '=') end--;
+  const clean = text.slice(0, end);
   if (clean.length % 4 === 1) throw new Error('Base64 inválido');
   const out = new Uint8Array(Math.floor((clean.length * 3) / 4));
   let bits = 0;
