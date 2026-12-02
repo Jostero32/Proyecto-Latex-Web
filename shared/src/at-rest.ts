@@ -2,6 +2,7 @@
 // El AAD liga cada dato a su lugar (tabla|columna|fila u objeto) y a la versión de la clave: un dato
 // copiado a otra fila u objeto no se descifra. Lo usan server y compiler.
 import { utf8 } from './crypto/cipher';
+import { aesCmac } from './crypto/cmac';
 import { open, seal } from './crypto/gcm';
 
 /** Claves de reposo por versión y la versión con la que se cifra. */
@@ -29,6 +30,15 @@ function keyFor(ring: KeyRing, version: number): Uint8Array {
   const key = ring.keys.get(version);
   if (!key) throw new KeyVersionError(version);
   return key;
+}
+
+/**
+ * Clave derivada de la clave de reposo de una versión: los primeros `length` bytes (≤ 16) de
+ * AES-CMAC(clave, etiqueta). Rota junto con la de reposo y no hay que configurarla aparte.
+ */
+export function deriveKey(ring: KeyRing, version: number, label: string, length: number): Uint8Array {
+  if (length < 1 || length > 16) throw new Error('Una clave derivada mide entre 1 y 16 bytes');
+  return aesCmac(keyFor(ring, version), utf8(label)).slice(0, length);
 }
 
 /** Cifra con la versión actual del anillo. */

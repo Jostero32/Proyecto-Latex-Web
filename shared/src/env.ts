@@ -56,7 +56,7 @@ export function envKeyRing(env: Env): KeyRing {
   const keys = new Map<number, Uint8Array>();
   for (const entry of raw.split(',').map((s) => s.trim()).filter(Boolean)) {
     const match = /^([1-9][0-9]{0,4}):(.+)$/.exec(entry);
-    const version = match ? Number(match[1]) : NaN;
+    const version = match ? Number(match[1]) : Number.NaN;
     if (!match || version > 32767) throw new ConfigError('AT_REST_KEYS debe tener la forma 1:<base64>,2:<base64> (versiones 1 a 32767)');
     if (keys.has(version)) throw new ConfigError(`AT_REST_KEYS repite la versión ${version}`);
     keys.set(version, parseKey(match[2]!, `AT_REST_KEYS (versión ${version})`));

@@ -176,3 +176,14 @@ describe('processor', () => {
     expect(h.calls).toEqual([]);
   });
 });
+
+it('rechaza colas inconsistentes y manifiestos ilegibles antes de ejecutar Docker', async () => {
+  const h = setup(); await expect(h.processor({ id: 'otro', data: GOOD })).rejects.toThrow('no coincide'); expect(h.calls).toEqual([]);
+  const many = setup({ objects: Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`${i}.tex`, 'x'])) });
+  await expect(many.processor({ data: GOOD })).rejects.toThrow('topes'); expect(many.runContainer).not.toHaveBeenCalled();
+  const malformed = setup(); malformed.deps.storage.getBuffer = async () => Buffer.from('{');
+  await expect(createCompileProcessor(malformed.deps)({ data: GOOD })).rejects.toThrow('ilegible'); expect(malformed.workspace.cleanup).toHaveBeenCalledWith(ID);
+  const absent = setup({ artifacts: { pdf: null, log: null, synctex: null, blg: Buffer.from('Warning--sin referencias') } });
+  const result = await absent.processor({ data: GOOD }); expect(result.diagnostics).toEqual([expect.objectContaining({ level: 'warning' })]); expect(result.hasLog).toBe(false);
+  const room = setup(); expect((await createCompileProcessor({ ...room.deps, minFreeBytes: 1, freeBytes: async () => 100 })({ data: GOOD })).outcome).toBe('success');
+});

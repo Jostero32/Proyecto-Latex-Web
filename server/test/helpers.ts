@@ -33,6 +33,8 @@ import { createStorage, type Storage } from '../src/storage';
 
 export const ORIGIN = 'http://localhost:55173';
 export const TEST_BUCKET = 'latexweb-test';
+/** Contraseña efímera compartida por registro y login dentro de cada archivo de pruebas. */
+export const TEST_PASSWORD = bytesToBase64Url(randomBytes(24));
 
 export function testDb(): Db {
   const url = process.env.TEST_DATABASE_URL;
@@ -210,7 +212,7 @@ export async function projectsApp(db: Db, storage: Storage, limits: ProjectLimit
     auth,
     queue,
     async user(email) {
-      const session = await auth.register({ email, password: 'clave-larga-1', name: email.split('@')[0] });
+      const session = await auth.register({ email, password: TEST_PASSWORD, name: email.split('@')[0] });
       await auth.acceptPrivacy(session.user.id, { accepted: true, version: PRIVACY_NOTICE.version });
       return sealedClient(app, { cookie: `sid=${session.token}`, txKey: session.txKey, userId: session.user.id });
     },

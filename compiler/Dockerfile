@@ -4,8 +4,8 @@
 # compiler/Dockerfile.dockerignore. La imagen de TeX Live de las compilaciones es otra:
 # compiler/texlive/Dockerfile. Ver docs/specs/docker-compose.md.
 #
-# Corre como root dentro de su contenedor: necesita el socket de Docker, que de todos modos equivale
-# a root sobre el host. Las compilaciones se lanzan con un uid sin privilegios (resolveContainerUser).
+# Corre con UID 10001. El grupo del socket se configura en Compose; su acceso sigue siendo
+# privilegiado sobre el host y debe reservarse a este worker.
 
 # Binario estático de la CLI de Docker (lanza las compilaciones por el socket).
 FROM docker:29-cli@sha256:34507eb5069d8be82c95dd3b6987d4250fd5fee49b82e2509b7d7a7030740d6d AS docker-cli
@@ -30,6 +30,7 @@ COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY compiler/tsconfig.json compiler/
 COPY compiler/src compiler/src
 # Disco de trabajo del worker (volumen latexweb-compile-work, solo suyo).
-RUN mkdir -p /data/work && chmod 0700 /data/work
+RUN mkdir -p /data/work && chown 10001:10001 /data/work && chmod 0700 /data/work
 WORKDIR /app/compiler
+USER 10001:10001
 CMD ["node", "node_modules/tsx/dist/cli.mjs", "src/index.ts"]

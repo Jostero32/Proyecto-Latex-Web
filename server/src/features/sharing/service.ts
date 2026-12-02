@@ -145,7 +145,7 @@ export function createSharingService(db: Db, docs: ProjectDocs, email?: Invitati
     async invite(projectId, createdBy, rawEmail, rawRole, rawDays) {
       if (!email) throw new ApiError(503, 'email_unavailable', 'El envío de invitaciones no está configurado');
       const recipientEmail = normalizeEmail(rawEmail);
-      if (!recipientEmail || !/^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/.test(recipientEmail)) {
+      if (!recipientEmail) {
         throw new ApiError(400, 'invalid_request', 'Introduce una dirección de correo válida');
       }
       const role = checkAssignableRole(rawRole);

@@ -1,3 +1,4 @@
+import { TEST_PASSWORD } from './helpers';
 import { connect } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import type { FastifyInstance } from 'fastify';
@@ -41,7 +42,7 @@ async function upgrade(cookie: string): Promise<string> {
 
 describe('aceptación expresa y persistente de privacidad', () => {
   it('Google y contraseña tienen el mismo bloqueo: aceptar habilita la API y persiste en otra sesión', async () => {
-    const local = await auth.register({ email: 'local@example.com', password: 'clave-larga-1' });
+    const local = await auth.register({ email: 'local@example.com', password: TEST_PASSWORD });
     const google = await auth.loginWithGoogle({ subject: 'privacy-google', email: 'google@gmail.com' });
     expect((await app.inject('/api/auth/privacy')).json()).toEqual(PRIVACY_NOTICE);
     for (const session of [local, google]) {
@@ -54,12 +55,12 @@ describe('aceptación expresa y persistente de privacidad', () => {
       expect((await request(session, '/api/projects')).statusCode).toBe(200);
       expect((await auth.getUserBySessionToken(session.token))?.privacy?.version).toBe(PRIVACY_NOTICE.version);
     }
-    expect((await auth.login({ email: local.user.email, password: 'clave-larga-1' })).user.privacy).not.toBeNull();
+    expect((await auth.login({ email: local.user.email, password: TEST_PASSWORD })).user.privacy).not.toBeNull();
     expect((await auth.loginWithGoogle({ subject: 'privacy-google', email: 'google@gmail.com' })).user.privacy).not.toBeNull();
   });
 
   it('rechaza aceptación implícita, texto true, versión antigua, falta de sesión y CSRF; no registra nada', async () => {
-    const session = await auth.register({ email: 'no@example.com', password: 'clave-larga-1' });
+    const session = await auth.register({ email: 'no@example.com', password: TEST_PASSWORD });
     for (const accepted of [false, 'true', 1, null, undefined]) {
       expect((await accept(session, { accepted, version: PRIVACY_NOTICE.version })).statusCode).toBe(400);
     }
@@ -72,7 +73,7 @@ describe('aceptación expresa y persistente de privacidad', () => {
   });
 
   it('no atribuye aceptación retroactiva; conserva historial y fecha en solicitudes repetidas/concurrentes', async () => {
-    const session = await auth.register({ email: 'history@example.com', password: 'clave-larga-1' });
+    const session = await auth.register({ email: 'history@example.com', password: TEST_PASSWORD });
     await db.insert(privacyAcceptances).values({ userId: session.user.id, version: 'old', acceptedAt: new Date(0) });
     expect((await auth.getUserBySessionToken(session.token))?.privacy).toBeNull();
     const results = await Promise.all([accept(session), accept(session)]);
@@ -85,7 +86,7 @@ describe('aceptación expresa y persistente de privacidad', () => {
   });
 
   it('tampoco se puede saltar el aviso conectando directamente al WebSocket', async () => {
-    const session = await auth.register({ email: 'socket@example.com', password: 'clave-larga-1' });
+    const session = await auth.register({ email: 'socket@example.com', password: TEST_PASSWORD });
     await app.listen({ host: '127.0.0.1', port: 0 });
     expect(await upgrade(`sid=${session.token}`)).toContain('403');
     await accept(session);

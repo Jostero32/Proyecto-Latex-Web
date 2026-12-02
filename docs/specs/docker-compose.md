@@ -95,10 +95,11 @@ Verificado en Docker 29.5.3 (API 1.54) con todos los flags del sandbox:
   - **Binario de `docker`:** se copia desde `docker:29-cli`, fijada por digest. Es la única forma de que
     `runContainer` y `checkDocker` funcionen sin cambiar su código; no se agrega ninguna dependencia de npm.
   - **Socket:** monta `/var/run/docker.sock`.
-  - **Usuario root dentro de su contenedor**, por el socket. Con el worker como root, el código actual ya
-    lanza las compilaciones como `10001:10001` y hace `chown` de `out/` (`resolveContainerUser`).
-  - En Linux, si se corre como no root, se usaría `group_add` con el GID del grupo `docker`; queda
-    documentado, no se implementa.
+  - **Usuario `10001:10001`**, también para los contenedores de compilación. El volumen de trabajo
+    pertenece a ese UID; no necesita CHOWN, DAC_OVERRIDE ni FOWNER.
+  - `group_add` usa `DOCKER_SOCKET_GID` para acceder al socket. En Linux se obtiene con
+    `stat -c '%g' /var/run/docker.sock`; no se debe hacer el socket escribible para todos.
+    La migración de volúmenes existentes se explica en `docs/revision-sonarqube.md`.
 - **`web`:** `vite build` y `vite preview --host 0.0.0.0 --port 5173`, publicado en `127.0.0.1:55173`.
   `vite preview` escribe en `node_modules/.vite-temp` al arrancar: esa carpeta se crea en la imagen con
   dueño `node` (sin eso, el contenedor fallaba con EACCES).
@@ -115,11 +116,23 @@ Verificado en Docker 29.5.3 (API 1.54) con todos los flags del sandbox:
   `COMPILE_STORAGE_VOLUME=latexweb-compile-storage` y `SERVER_HOST=0.0.0.0`. Las demás `COMPILE_*` usan
   sus valores por defecto, salvo que se definan en `.env`.
 
+### Preparación inicial
+- `ops/setup.sh` (POSIX: Linux, macOS y Git Bash en Windows) crea `.env` una sola vez desde `.env.example`
+  con claves aleatorias, genera los certificados TLS de PostgreSQL con `ops/postgres/generate-tls.sh` si
+  faltan y ejecuta `docker compose up -d --build`. Repetirlo no regenera nada.
+- Si existen volúmenes persistentes y falta `.env`, el script se detiene: se debe restaurar el `.env`
+  original para conservar acceso a los datos cifrados.
+- En Git Bash, `MSYS_NO_PATHCONV=1` evita que el sujeto `/CN=...` de openssl se convierta en ruta de Windows.
+- Los montajes TLS usan `create_host_path: false`, para que Compose no cree directorios vacíos cuando
+  falten los certificados. La generación ocurre antes de iniciar servicios, no dentro de Compose, porque
+  la interpolación de `.env` sucede antes de arrancarlos y server/compiler deben conservar las mismas claves.
+
 ## 4. Archivos
 **Crear:** `Dockerfile`, `.dockerignore` y `apps/compiler/test/integration/volume-mode.test.ts`.
 
 **Modificar:**
 - `docker-compose.yml`;
+- `ops/setup.sh`, `ops/postgres/generate-tls.sh` y `README.md`, para preparar el entorno inicial;
 - `apps/compiler/src/config.ts`, `docker/docker-args.ts` y `worker/processor.ts`, con sus tests;
 - `apps/server/src/config.ts`, con su test;
 - `.env.example`, `CLAUDE.md` (sección Comandos) y `docs/specs/compilacion.md` (el modo volumen en
@@ -165,10 +178,9 @@ Verificado en Docker 29.5.3 (API 1.54) con todos los flags del sandbox:
   compartida. Las compilaciones solo ven su subcarpeta, y Docker impide escapar de ella (verificado).
   Eso depende de que el daemon soporte `volume-subpath` (API ≥ 1.45, Docker 26): en modo volumen el worker
   lo comprueba al arrancar y se detiene si la API es anterior.
-- **Worker root sobre carpetas del server:** `<id>/` es del uid 1000 del server, y el worker es root.
-  Un server comprometido podría dejar symlinks para que el worker escriba o cambie dueños donde no
-  debe. Por eso el worker hace `chown` sobre el descriptor (`O_NOFOLLOW|O_DIRECTORY` y `fchown`) y crea
-  el temporal del log con `O_CREAT|O_EXCL|O_NOFOLLOW`. Hallazgo de `revisor-seguridad`.
+- **Volumen del worker:** corre con UID 10001 y conserva las defensas contra symlinks al leer
+  artefactos y crear temporales. El socket sigue permitiendo operaciones privilegiadas sobre el host;
+  usar un UID sin root no elimina ese riesgo.
 - **Linux:** con Docker Engine anterior a 28, los puertos publicados en `127.0.0.1` podían ser accesibles
   desde la misma red L2 (según las notas de versión, no verificado). Se recomienda Docker Engine 28 o
   posterior.
@@ -176,5 +188,5 @@ Verificado en Docker 29.5.3 (API 1.54) con todos los flags del sandbox:
   reinicios del stack mientras exista el volumen.
 - **Tamaño:** la imagen de las apps suma unos cientos de MB (Node y dependencias) a los ~5 GB de TeX Live,
   y el primer `--build` tarda.
-- **Linux sin Docker Desktop:** el GID del socket varía según la distribución. Queda documentado para
-  cuando el worker deje de correr como root.
+- **Linux sin Docker Desktop:** el GID del socket varía según la distribución; debe configurarse
+  `DOCKER_SOCKET_GID` antes de recrear el worker.

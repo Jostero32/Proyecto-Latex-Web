@@ -170,3 +170,11 @@ describe('cifrado en reposo', () => {
     expect((await countByVersion(db, storage)).projects?.[LEGACY_KEY_VERSION]).toBeUndefined();
   });
 });
+
+it('la rotación por legado conserva objetos actuales y elimina solo compilaciones anteriores', async () => {
+  const { rotateObjects } = await import('../src/at-rest');
+  const resealed: string[] = []; const deleted: string[] = [];
+  const storage = { keyVersion: 2, list: async (prefix: string) => prefix === 'projects/' ? ['projects/legacy', 'projects/old', 'projects/current'] : ['compilations/legacy', 'compilations/current'], versionOf: async (key: string) => key.endsWith('legacy') ? null : key.endsWith('old') ? 1 : 2, reseal: async (key: string) => { resealed.push(key); }, delete: async (keys: string[]) => { deleted.push(...keys); } } as unknown as import('../src/storage').Storage;
+  expect(await rotateObjects(storage, { onlyLegacy: true })).toEqual({ resealed: 1, deleted: 1 }); expect(resealed).toEqual(['projects/legacy']); expect(deleted).toEqual(['compilations/legacy']);
+  expect(await rotateObjects(storage)).toEqual({ resealed: 2, deleted: 1 });
+});

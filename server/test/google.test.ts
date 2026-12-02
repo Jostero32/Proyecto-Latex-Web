@@ -9,7 +9,7 @@ const payload: TokenPayload = {
   iss: 'https://accounts.google.com', aud: 'client.apps.googleusercontent.com',
   sub: 'google-123', iat: 1, exp: 9999999999, email: 'Ana@Example.com', email_verified: true, nonce: 'nonce',
 };
-const cryptoEnv = { AT_REST_KEYS: '1:' + randomBytes(32).toString('base64'), AT_REST_KEY_VERSION: '1', AT_REST_INDEX_KEY: randomBytes(32).toString('base64') };
+const cryptoEnv = { POSTGRES_PASSWORD: randomBytes(24).toString('base64url'), AT_REST_KEYS: '1:' + randomBytes(32).toString('base64'), AT_REST_KEY_VERSION: '1', AT_REST_INDEX_KEY: randomBytes(32).toString('base64') };
 const env = {
   ...cryptoEnv,
   GOOGLE_CLIENT_ID: payload.aud, GOOGLE_CLIENT_SECRET: 'server-only-secret',

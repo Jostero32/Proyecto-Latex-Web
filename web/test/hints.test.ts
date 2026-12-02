@@ -15,3 +15,12 @@ describe('hintFor', () => {
     expect(hintFor('Package babel Info: Hyphen rules for spanish loaded.')).toBeNull();
   });
 });
+
+it('orienta sobre llaves, entornos, referencias y márgenes sin perder el mensaje original', () => {
+  expect(hintFor('Undefined control sequence.')).toContain('un comando');
+  expect(hintFor("File `capitulo.tex' not found")).toContain('archivo capitulo.tex');
+  expect(hintFor('Missing } inserted')).toContain('llave');
+  expect(hintFor('Environment teorema undefined')).toContain('teorema');
+  expect(hintFor('There were undefined references')).toContain('referencias');
+  expect(hintFor('Overfull \\hbox')).toContain('margen');
+});

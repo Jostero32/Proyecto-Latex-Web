@@ -64,7 +64,7 @@ export function parseLatexLog(log: string): Diagnostic[] {
         file: current(),
         line: at ? Number(at[1]) : null,
         level: 'warning',
-        message: (name ? `${name}: ` : '') + message.replace(INPUT_LINE, '').replace(/\s+$/, '').replace(/\.$/, ''),
+        message: (name ? `${name}: ` : '') + message.replace(INPUT_LINE, '').trimEnd().replace(/\.$/, ''),
       });
       continue;
     }

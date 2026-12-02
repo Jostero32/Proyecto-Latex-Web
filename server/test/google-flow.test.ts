@@ -1,4 +1,4 @@
-import { bytesToBase64Url } from '@latexweb/shared';
+import { bytesToBase64Url, newTxKeyPad, OTP_PAD_HEADER, unmaskTxKey } from '@latexweb/shared';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../src/app';
@@ -48,7 +48,7 @@ async function harness() {
   };
   const callback = (state: string, cookie: string, query = 'code=google-code') =>
     app.inject({ url: `/api/auth/google/callback?state=${state}&${query}`, headers: { cookie } });
-  return { app, start, callback, stored, exchange, loginWithGoogle, logout, expire: () => { clock = 600_001; } };
+  return { app, auth, states, start, callback, stored, exchange, loginWithGoogle, logout, expire: () => { clock = 600_001; } };
 }
 
 describe('flujo HTTP de Google', () => {
@@ -116,15 +116,18 @@ describe('flujo HTTP de Google', () => {
     const handoff = callback.cookies.find((c) => c.name === '__Host-pliego-channel')!;
     expect(handoff).toMatchObject({ httpOnly: true, secure: true, sameSite: 'Lax' });
     const cookie = `${handoff.name}=${handoff.value}; sid=new-session`;
+    const { pad, header } = newTxKeyPad();
     const post = (cookie: string, origin?: string) => h.app.inject({ method: 'POST', url: '/api/auth/google/session',
-      headers: { cookie, ...(origin ? { origin } : {}) } });
+      headers: { cookie, [OTP_PAD_HEADER]: header, ...(origin ? { origin } : {}) } });
     expect(JSON.stringify(callback.headers)).not.toContain(bytesToBase64Url(session.txKey));
     expect((await post(cookie)).statusCode).toBe(403);
     expect((await post(cookie, 'https://evil.example')).statusCode).toBe(403);
     expect((await post(cookie.replace('new-session', 'old-session'), 'http://localhost:55173')).statusCode).toBe(204);
     const response = await post(cookie, 'http://localhost:55173');
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({ user, txKey: bytesToBase64Url(session.txKey) });
+    // OTP: la respuesta trae K_tx XOR pad, nunca K_tx en claro.
+    expect(response.body).not.toContain(bytesToBase64Url(session.txKey));
+    expect(unmaskTxKey(response.json<{ txKeyOtp: string }>().txKeyOtp, pad)).toEqual(session.txKey);
     expect(response.headers['cache-control']).toContain('no-store');
     expect((await post(cookie, 'http://localhost:55173')).statusCode).toBe(204);
     expect((await post('sid=new-session', 'http://localhost:55173')).statusCode).toBe(204);
@@ -140,4 +143,14 @@ describe('flujo HTTP de Google', () => {
     expect((await app.inject('/api/auth/providers')).json()).toEqual({ google: false, emailInvitations: false });
     expect((await app.inject('/api/auth/google')).headers.location).toContain('google_unavailable');
   });
+});
+
+it('un fallo del almacén OAuth no inicia el flujo y el handoff exige sesión y firma válidas', async () => {
+  const h = await harness(); vi.spyOn(h.states, 'put').mockRejectedValueOnce(new Error('Redis no disponible'));
+  expect((await h.app.inject('/api/auth/google')).headers.location).toContain('google_failed');
+  for (const cookie of ['sid=new-session; __Host-pliego-channel=corrupto', `sid=new-session; __Host-pliego-channel=${h.app.signCookie('corto')}`, `__Host-pliego-channel=${h.app.signCookie('a'.repeat(43))}`, `sid=revocado; __Host-pliego-channel=${h.app.signCookie('a'.repeat(43))}`, `sid=new-session; __Host-pliego-channel=${h.app.signCookie('a'.repeat(43))}`]) {
+    const response = await h.app.inject({ method: 'POST', url: '/api/auth/google/session', headers: { origin: 'http://localhost:55173', cookie, [OTP_PAD_HEADER]: newTxKeyPad().header } }); expect(response.statusCode).toBe(204);
+  }
+  const linking = await h.start('?link=1', 'sid=old-session'); expect((await h.callback(linking.state, linking.cookie)).headers.location).toContain('google_expired');
+  expect(h.loginWithGoogle).not.toHaveBeenCalled();
 });

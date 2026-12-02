@@ -24,6 +24,9 @@ describe('modo volumen con Docker real', () => {
 
   beforeAll(() => {
     expect(docker(['volume', 'create', volume]).status).toBe(0);
+    // Solo la inicialización del volumen vacío requiere root; las pruebas y TeX usan UID 10001.
+    expect(docker(['run', '--rm', '--user', '0:0', '-v', `${volume}:/data`, '--entrypoint', 'chown', IMAGE, '10001:10001', '/data']).status).toBe(0);
+    expect(inVolume('id -u').stdout.trim()).toBe('10001');
     process.env[CANARY] = `secreto-${randomUUID()}`;
   });
 

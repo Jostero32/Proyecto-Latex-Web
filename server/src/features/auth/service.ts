@@ -10,7 +10,7 @@ import { getDummyHash, hashPassword, isValidPassword, normalizeEmail, verifyPass
 /** La última actividad se escribe como mucho una vez por minuto. */
 const TOUCH_INTERVAL_MS = 60 * 1000;
 const NAME_MAX = 100;
-const UNSAFE_NAME_CHARACTERS = /[\p{Cc}‪-‮⁦-⁩‎‏]/u;
+const UNSAFE_NAME_CHARACTERS = /[\p{Cc}\u202a-\u202e\u2066-\u2069\u200e\u200f]/u;
 
 // Contratos compartidos con la web (shared/src/api/auth.ts).
 import { PRIVACY_NOTICE, type AuthErrorCode, type PublicUser } from '@latexweb/shared';

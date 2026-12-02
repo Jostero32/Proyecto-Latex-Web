@@ -1,3 +1,4 @@
+import { TEST_PASSWORD } from './helpers';
 import { PRIVACY_NOTICE } from '@latexweb/shared';
 import type { FastifyInstance } from 'fastify';
 import { eq } from 'drizzle-orm';
@@ -41,7 +42,7 @@ beforeEach(async () => {
         messages.push(message);
       } },
     } });
-  owner = await auth.register({ email: 'owner@example.com', password: 'clave-larga-1' });
+  owner = await auth.register({ email: 'owner@example.com', password: TEST_PASSWORD });
   const result = await request(owner, 'POST', '/api/projects', { name: 'Documento privado' });
   projectId = result.json().project.id as string;
 });
@@ -60,7 +61,7 @@ describe('invitaciones vinculadas al correo', () => {
       expect(res.json()).toMatchObject({ error: 'invitation_email_mismatch' });
       expect(res.body).not.toContain('Documento privado');
     }
-    const local = await auth.register({ email: 'guest@gmail.com', password: 'clave-larga-1' });
+    const local = await auth.register({ email: 'guest@gmail.com', password: TEST_PASSWORD });
     expect((await request(local, 'GET', path)).json()).toMatchObject({ error: 'google_verification_required' });
     expect((await request(local, 'POST', `${path}/join`)).statusCode).toBe(403);
     await auth.loginWithGoogle({ subject: 'guest-google', email: 'guest@gmail.com' }, local.user.id);
@@ -103,4 +104,13 @@ describe('invitaciones vinculadas al correo', () => {
     expect((await request(owner, 'POST', invited(), { email: 'limit@gmail.com', role: 'viewer' })).statusCode).toBe(429);
     expect(messages).toHaveLength(10);
   });
+});
+
+it('no envía correos con plazos inválidos ni abre una invitación usada', async () => {
+  for (const expiresInDays of [0, 366, 1.5, 'mañana']) {
+    expect((await request(owner, 'POST', invited(), { email: 'guest@gmail.com', role: 'viewer', expiresInDays })).statusCode).toBe(400);
+  }
+  expect(messages).toHaveLength(0);
+  await invite(); const path = sharePath(); const guest = await auth.loginWithGoogle({ subject: 'guest-final', email: 'guest@gmail.com' });
+  expect((await request(guest, 'POST', `${path}/join`)).statusCode).toBe(200); expect((await request(guest, 'GET', path)).statusCode).toBe(404);
 });

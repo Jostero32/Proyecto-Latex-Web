@@ -133,3 +133,15 @@ describe('miembros y enlaces', () => {
     expect((await late.get(`/api/projects/${project.id}`)).statusCode).toBe(404);
   });
 });
+
+it('rechaza miembros o enlaces inexistentes y plazos inválidos antes de compartir', async () => {
+  const base = `/api/projects/${project.id}`;
+  expect((await owner.patch(`${base}/members/no-uuid`, { role: 'viewer' })).statusCode).toBe(404);
+  expect((await owner.delete(`${base}/members/11111111-1111-4111-8111-111111111111`)).statusCode).toBe(404);
+  expect((await owner.delete(`${base}/share-links/no-uuid`)).statusCode).toBe(404);
+  expect((await owner.delete(`${base}/share-links/11111111-1111-4111-8111-111111111111`)).statusCode).toBe(404);
+  for (const expiresInDays of [0, 366, 1.5, 'mañana']) expect((await owner.post(`${base}/share-links`, { role: 'editor', expiresInDays })).statusCode).toBe(400);
+  expect((await owner.post(`${base}/share-links`, { role: 'owner' })).statusCode).toBe(400);
+  const editor = await member('sin-cambio@example.com', 'editor'); expect((await owner.patch(`${base}/members/${editor.userId}`, { role: 'editor' })).statusCode).toBe(200);
+  const expiring = await link('viewer', { expiresInDays: 2 }); expect(expiring.expiresAt).not.toBeNull();
+});

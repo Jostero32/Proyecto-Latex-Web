@@ -1,6 +1,6 @@
 // Barra superior del editor (52 px): volver, nombre (el dueño lo renombra ahí mismo), conexión,
 // presencia, Compartir (solo el dueño) y el menú del proyecto.
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import type { ProjectRole } from '@latexweb/shared';
 import { AvatarStack, type Presence } from '../../components/Avatar';
@@ -27,6 +27,10 @@ interface TopBarProps {
 
 export function TopBar({ name, role, connection, presence, onRename, onShare, onSettings, onDelete, onDownload }: TopBarProps) {
   const [editing, setEditing] = useState(false);
+  const nameInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (editing) nameInput.current?.focus();
+  }, [editing]);
   const owner = role === 'owner';
   const menu: MenuItem[] = [
     { label: 'Descargar como zip', icon: 'download', onSelect: onDownload },
@@ -53,7 +57,7 @@ export function TopBar({ name, role, connection, presence, onRename, onShare, on
             name="name"
             aria-label="Nombre del proyecto"
             defaultValue={name}
-            autoFocus
+            ref={nameInput}
             maxLength={120}
             onBlur={(event) => event.currentTarget.form?.requestSubmit()}
             onKeyDown={(event) => event.key === 'Escape' && setEditing(false)}

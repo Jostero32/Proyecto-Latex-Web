@@ -118,10 +118,17 @@ export function isAllowedHost(hostHeader: string | undefined, options: RequestGu
  */
 export function isAllowedOrigin(origin: string | undefined, options: RequestGuardOptions, host?: string): boolean {
   if (origin === undefined) return true;
-  const normalized = origin.trim().replace(/\/+$/, '').toLowerCase();
+  const normalized = normalizeOrigin(origin);
   const self = host?.trim().toLowerCase();
   if (self && [`http://${self}`, `https://${self}`].includes(normalized)) return true;
-  return options.allowedOrigins.some((allowed) => allowed.trim().replace(/\/+$/, '').toLowerCase() === normalized);
+  return options.allowedOrigins.some((allowed) => normalizeOrigin(allowed) === normalized);
+}
+
+function normalizeOrigin(origin: string): string {
+  const value = origin.trim().toLowerCase();
+  let end = value.length;
+  while (end > 0 && value[end - 1] === '/') end--;
+  return value.slice(0, end);
 }
 
 /** `Content-Disposition` con el nombre en ASCII (fallback) y en UTF-8 (RFC 6266). */

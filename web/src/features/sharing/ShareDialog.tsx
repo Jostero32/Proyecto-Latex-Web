@@ -1,6 +1,7 @@
 // Compartir (solo el dueño): miembros e invitaciones por correo verificadas con Google.
 import { useState } from 'react';
 import type { AssignableRole, ProjectMember, ShareLink } from '@latexweb/shared';
+import { isSimpleEmail } from '@latexweb/shared';
 import { Avatar, colorFor } from '../../components/Avatar';
 import { Button, IconButton } from '../../components/Button';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
@@ -250,7 +251,7 @@ function LinkForm({ pending, onCreate }: { pending: boolean; onCreate: (email: s
   const parsed = Number(days);
   const badDays = custom && !(Number.isInteger(parsed) && parsed >= 1 && parsed <= 365);
   const chosenDays = custom ? parsed : Number(expiry);
-  const validEmail = /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/.test(email.trim());
+  const validEmail = isSimpleEmail(email.trim());
 
   return (
     <div className="flex flex-wrap items-end gap-3 rounded-xl border border-border bg-bg p-3.5">

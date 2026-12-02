@@ -23,11 +23,12 @@ export interface AuthResponse { user: PublicUser }
 
 export interface AcceptPrivacyRequest { accepted: boolean; version: string }
 /**
- * Respuesta de login, registro y entrega única tras Google: protegida por TLS. `txKey` es
- * la clave de sesión K_tx (32 bytes en base64url) y `serverTime`, para corregir el reloj del cliente
+ * Respuesta de login, registro y entrega única tras Google: protegida por TLS. `txKeyOtp` es
+ * la clave de sesión K_tx cifrada con OTP (K_tx XOR el pad de un solo uso que mandó el cliente en
+ * X-Lw-Otp-Pad; 32 bytes en base64url) y `serverTime`, para corregir el reloj del cliente
  * (la ventana del anti-replay es de ±60 s). Ver docs/specs/cifrado.md.
  */
-export interface SessionResponse { user: PublicUser; txKey: string; serverTime: string }
+export interface SessionResponse { user: PublicUser; txKeyOtp: string; serverTime: string }
 
 /** Vida de la sesión: sin actividad y absoluta. */
 export const SESSION_IDLE_MS = 30 * 60 * 1000;

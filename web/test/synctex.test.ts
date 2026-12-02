@@ -72,3 +72,13 @@ describe('SyncTeX', () => {
     expect(await loadSynctex(response)).toBe(SAMPLE);
   });
 });
+
+it('tolera cabeceras vacías y registros incompletos sin atribuir cajas de otros archivos', async () => {
+  const text = ['Unit:0', 'Magnification:0', 'X Offset:incorrecto', 'Y Offset:incorrecto', 'Input:1:main.tex', 'Input:2:cap/main.tex', '{1', 'hregistro inválido', '(1,2:0,0', 'x1,0:0,0', ')', 'h1,4:0,0:100,10,0', 'h1,6:0,0:100,10,0', '}1'].join('\n');
+  const sync = parseSynctex(text, ['main.tex', 'cap/main.tex'], 'main.tex');
+  expect([...sync.files.values()]).toEqual(['main.tex', 'cap/main.tex']);
+  expect(forwardSearch(sync, 'cap/main.tex', 1)).toEqual([]);
+  expect(forwardSearch(sync, 'main.tex', 5)).toHaveLength(1);
+  expect(inverseSearch(sync, 1, 0, 0)?.path).toBe('main.tex');
+  expect(await loadSynctex(new Response(null))).toBe('');
+});

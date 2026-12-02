@@ -15,6 +15,7 @@ export { aesCmac, CMAC_LENGTH } from './crypto/cmac';
 export { GcmAuthError, IV_LENGTH, KEY_LENGTH, SEAL_OVERHEAD, TAG_LENGTH, open, seal } from './crypto/gcm';
 export { randomBytes } from './crypto/random';
 export * from './env';
+export * from './email';
 export * from './project-paths';
 
 export * from './privacy';

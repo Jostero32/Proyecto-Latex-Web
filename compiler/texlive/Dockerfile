@@ -49,4 +49,6 @@ RUN set -eux; \
 COPY --chmod=0755 latexweb-compile.sh /usr/local/bin/latexweb-compile.sh
 
 WORKDIR /work
+RUN chown 10001:10001 /work
+USER 10001:10001
 ENTRYPOINT ["/usr/local/bin/latexweb-compile.sh"]
