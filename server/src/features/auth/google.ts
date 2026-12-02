@@ -51,6 +51,7 @@ export function googleIdentity(payload: TokenPayload | undefined, nonce: string,
   return { subject: payload.sub, email, ...(typeof payload.name === 'string' ? { name: payload.name } : {}) };
 }
 
+
 export function createGoogleProvider(config: GoogleConfig): GoogleProvider {
   // Un cliente por intercambio: no se comparten credenciales de usuarios entre peticiones.
   const client = () => new OAuth2Client({
